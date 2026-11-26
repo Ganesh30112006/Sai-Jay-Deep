@@ -1,5 +1,10 @@
 export type SentimentType = "Positive" | "Negative" | "Neutral";
 
+/** Which engine produced a result. Shown in the UI and in CSV exports. */
+export type AnalysisSource = "bedrock" | "gemini" | "local-model" | "sample-data";
+
+export type FeedbackStatus = "Analyzed" | "Flagged" | "Needs Review";
+
 export interface FeedbackItem {
   id: string;
   customerName: string;
@@ -13,9 +18,12 @@ export interface FeedbackItem {
   complaintDetected?: boolean;
   complaintCategory?: string | null;
   actionRecommendation?: string;
-  createdAt: string;
-  status: "Analyzed" | "Pending" | "Flagged";
+  createdAt: string; // YYYY-MM-DD
+  /** Stored value is advisory; the UI derives the live status from user preferences (see lib/status). */
+  status: FeedbackStatus;
   rating?: number;
+  source?: AnalysisSource;
+  modelName?: string;
 }
 
 export interface AnalysisResponse {
@@ -27,7 +35,8 @@ export interface AnalysisResponse {
   complaintDetected: boolean;
   complaintCategory: string | null;
   actionRecommendation: string;
-  source?: string;
+  source: AnalysisSource;
+  modelName: string;
 }
 
 export interface InsightItem {
@@ -43,36 +52,10 @@ export interface InsightItem {
   metric?: string;
 }
 
-export interface TopicStat {
-  name: string;
-  count: number;
-  percentage: number;
-  sentimentBreakdown: {
-    positive: number;
-    negative: number;
-    neutral: number;
-  };
-}
-
-export interface KeywordStat {
-  keyword: string;
-  count: number;
-  sentiment: SentimentType;
-}
-
-export interface KPISummary {
-  total: number;
-  totalChange: string;
-  positive: number;
-  positivePercent: number;
-  positiveChange: string;
-  negative: number;
-  negativePercent: number;
-  negativeChange: string;
-  neutral: number;
-  neutralPercent: number;
-  neutralChange: string;
-  csatScore: number;
+export interface InsightsResponse {
+  insights: InsightItem[];
+  source: "bedrock" | "gemini" | "rules";
+  basedOn: number; // number of feedback items the insights were computed from
 }
 
 export interface UserProfile {
@@ -81,4 +64,25 @@ export interface UserProfile {
   role: string;
   company: string;
   avatarUrl?: string;
+}
+
+export interface UserPreferences {
+  /** Results below this confidence (0-100) are marked "Needs Review". */
+  confidenceThreshold: number;
+  /** When on, negative feedback is marked "Flagged". */
+  autoFlagComplaints: boolean;
+}
+
+export const DEFAULT_PREFERENCES: UserPreferences = {
+  confidenceThreshold: 60,
+  autoFlagComplaints: true,
+};
+
+export interface EngineStatus {
+  /** Cloud LLM: Amazon Bedrock or Google Gemini. `available` is false while it is paused after a configuration error. */
+  llm: { provider: "bedrock" | "gemini" | "none"; configured: boolean; available: boolean; model: string | null; region?: string; lastError?: string };
+  localModel: { name: string; state: "idle" | "loading" | "ready" | "error"; error?: string };
+  demoAccount: boolean;
+  /** Present only when the server has the demo login switched on (DEMO_ACCOUNT). */
+  demo?: { email: string; password: string };
 }

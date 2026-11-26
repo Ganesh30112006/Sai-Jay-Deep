@@ -1,201 +1,57 @@
-import { UserProfile } from "../types";
+// Browser side of authentication. All checks happen on the server; the browser only keeps the
+// session token (never a password) and asks the server who the user is.
+import type { UserProfile, UserPreferences } from "../types";
+import { apiFetch, tokenStore } from "./api";
 
-export interface StoredUser extends UserProfile {
-  password: string; // Stored securely in client storage for local simulation
-  createdAt: string;
+export interface SessionInfo {
+  token: string;
+  user: UserProfile;
+  preferences: UserPreferences;
 }
 
-const STORAGE_USERS_KEY = "feedback_ai_registered_users";
-const STORAGE_TOKEN_KEY = "feedback_ai_auth_token";
-const STORAGE_CURRENT_USER_KEY = "feedback_ai_current_user";
+export async function registerUser(params: { name: string; email: string; password: string; role?: string; company?: string }): Promise<void> {
+  await apiFetch("/api/auth/register", { method: "POST", body: JSON.stringify(params) });
+}
 
-// Pre-seeded default users for evaluation / demo
-const SEED_USERS: StoredUser[] = [
-  {
-    name: "Rahul Sharma",
-    email: "rahul.sharma@enterprise-demo.com",
-    password: "password123",
-    role: "Head of Customer Experience",
-    company: "Global Commerce Ltd.",
-    createdAt: "2026-01-15T08:00:00.000Z",
-  },
-  {
-    name: "Demo Executive",
-    email: "demo@feedbackai.io",
-    password: "password123",
-    role: "Analytics Director",
-    company: "Acme Enterprises",
-    createdAt: "2026-02-01T09:30:00.000Z",
-  },
-];
+export async function login(email: string, password: string): Promise<SessionInfo> {
+  const r = await apiFetch<{ token: string; user: UserProfile; preferences: UserPreferences }>("/api/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ email, password }),
+  });
+  tokenStore.set(r.token);
+  return r;
+}
 
-/**
- * Initialize user store if empty
- */
-function initStorage(): StoredUser[] {
+/** Validates the stored token with the server. Returns null if there is no valid session. */
+export async function restoreSession(): Promise<SessionInfo | null> {
+  const token = tokenStore.get();
+  if (!token) return null;
   try {
-    const raw = localStorage.getItem(STORAGE_USERS_KEY);
-    if (!raw) {
-      localStorage.setItem(STORAGE_USERS_KEY, JSON.stringify(SEED_USERS));
-      return SEED_USERS;
-    }
-    const parsed: StoredUser[] = JSON.parse(raw);
-    // Ensure seed users are always present
-    let updated = false;
-    for (const seed of SEED_USERS) {
-      if (!parsed.some((u) => u.email.toLowerCase() === seed.email.toLowerCase())) {
-        parsed.push(seed);
-        updated = true;
-      }
-    }
-    if (updated) {
-      localStorage.setItem(STORAGE_USERS_KEY, JSON.stringify(parsed));
-    }
-    return parsed;
+    const r = await apiFetch<{ user: UserProfile; preferences: UserPreferences }>("/api/auth/me");
+    return { token, ...r };
   } catch {
-    return SEED_USERS;
-  }
-}
-
-/**
- * Get all registered users
- */
-export function getRegisteredUsers(): StoredUser[] {
-  return initStorage();
-}
-
-/**
- * Register a new user
- * Returns { success: boolean; error?: string }
- */
-export function registerUser(params: {
-  name: string;
-  email: string;
-  password: string;
-  role?: string;
-  company?: string;
-}): { success: boolean; error?: string } {
-  const users = initStorage();
-  const normalizedEmail = params.email.trim().toLowerCase();
-
-  // Validation
-  if (!params.name.trim()) {
-    return { success: false, error: "Please enter your full name." };
-  }
-  if (!normalizedEmail || !/^\S+@\S+\.\S+$/.test(normalizedEmail)) {
-    return { success: false, error: "Please enter a valid email address." };
-  }
-  if (!params.password || params.password.length < 6) {
-    return { success: false, error: "Password must be at least 6 characters long." };
-  }
-
-  // Check existing
-  const existing = users.find((u) => u.email.toLowerCase() === normalizedEmail);
-  if (existing) {
-    return {
-      success: false,
-      error: "An account with this email already exists. Please log in.",
-    };
-  }
-
-  const newUser: StoredUser = {
-    name: params.name.trim(),
-    email: normalizedEmail,
-    password: params.password,
-    role: params.role?.trim() || "Customer Experience Lead",
-    company: params.company?.trim() || "Enterprise Customer",
-    createdAt: new Date().toISOString(),
-  };
-
-  users.push(newUser);
-  try {
-    localStorage.setItem(STORAGE_USERS_KEY, JSON.stringify(users));
-  } catch (err) {
-    console.error("Failed to save user to localStorage", err);
-  }
-
-  return { success: true };
-}
-
-/**
- * Authenticate login credentials
- * Returns { success: boolean; user?: UserProfile; token?: string; error?: string }
- */
-export function authenticateUser(
-  email: string,
-  password: string
-): { success: boolean; user?: UserProfile; token?: string; error?: string } {
-  const users = initStorage();
-  const normalizedEmail = email.trim().toLowerCase();
-
-  if (!normalizedEmail || !password) {
-    return {
-      success: false,
-      error: "Invalid email or password. Please try again.",
-    };
-  }
-
-  const matched = users.find(
-    (u) => u.email.toLowerCase() === normalizedEmail && u.password === password
-  );
-
-  if (!matched) {
-    return {
-      success: false,
-      error: "Invalid email or password. Please try again.",
-    };
-  }
-
-  const token = `token_${Date.now()}_${Math.random().toString(36).substring(2, 11)}`;
-  const userProfile: UserProfile = {
-    name: matched.name,
-    email: matched.email,
-    role: matched.role,
-    company: matched.company,
-  };
-
-  return {
-    success: true,
-    user: userProfile,
-    token,
-  };
-}
-
-/**
- * Save active session
- */
-export function setSession(token: string, user: UserProfile): void {
-  try {
-    localStorage.setItem(STORAGE_TOKEN_KEY, token);
-    localStorage.setItem(STORAGE_CURRENT_USER_KEY, JSON.stringify(user));
-  } catch (err) {
-    console.error("Failed to save session", err);
-  }
-}
-
-/**
- * Retrieve active session if available
- */
-export function getSession(): { token: string; user: UserProfile } | null {
-  try {
-    const token = localStorage.getItem(STORAGE_TOKEN_KEY);
-    const userRaw = localStorage.getItem(STORAGE_CURRENT_USER_KEY);
-    if (!token || !userRaw) return null;
-    const user = JSON.parse(userRaw) as UserProfile;
-    return { token, user };
-  } catch {
+    tokenStore.clear();
     return null;
   }
 }
 
-/**
- * Destroy active session
- */
-export function clearSession(): void {
+export async function logout(): Promise<void> {
   try {
-    localStorage.removeItem(STORAGE_TOKEN_KEY);
-    localStorage.removeItem(STORAGE_CURRENT_USER_KEY);
-  } catch (err) {
-    console.error("Failed to clear session", err);
+    await apiFetch("/api/auth/logout", { method: "POST" });
+  } catch {
+    // The token is removed locally either way.
   }
+  tokenStore.clear();
+}
+
+export function updateProfile(profile: UserProfile): Promise<{ user: UserProfile }> {
+  return apiFetch("/api/auth/profile", { method: "PATCH", body: JSON.stringify(profile) });
+}
+
+export function updatePreferences(prefs: UserPreferences): Promise<{ preferences: UserPreferences }> {
+  return apiFetch("/api/auth/preferences", { method: "PATCH", body: JSON.stringify(prefs) });
+}
+
+export function hasStoredToken(): boolean {
+  return !!tokenStore.get();
 }

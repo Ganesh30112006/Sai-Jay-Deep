@@ -20,6 +20,7 @@ interface Props {
   isOpen: boolean;
   onClose: () => void;
   feedbackCount: number;
+  insightsCount: number;
   onLogout?: () => void;
 }
 
@@ -29,6 +30,7 @@ export const Sidebar: React.FC<Props> = ({
   isOpen,
   onClose,
   feedbackCount,
+  insightsCount,
   onLogout,
 }) => {
   const navItems = [
@@ -36,7 +38,7 @@ export const Sidebar: React.FC<Props> = ({
     { id: "analyze", label: "Analyze Feedback", icon: Zap, badge: "AI" },
     { id: "feedback", label: "Feedback", icon: MessageSquareText, badge: `${feedbackCount}` },
     { id: "analytics", label: "Analytics", icon: BarChart2, badge: null },
-    { id: "insights", label: "Insights", icon: Sparkles, badge: "5" },
+    { id: "insights", label: "Insights", icon: Sparkles, badge: insightsCount ? `${insightsCount}` : null },
     { id: "reports", label: "Reports", icon: FileSpreadsheet, badge: null },
     { id: "settings", label: "Settings", icon: Settings, badge: null },
   ];
@@ -149,13 +151,13 @@ export const Sidebar: React.FC<Props> = ({
             </div>
           </div>
           <p className="text-[10px] text-slate-300 leading-relaxed">
-            Enterprise NLP model pipeline with Gemini LLM synthesis and business analytics.
+            Sentiment, topic and keyword analysis with AWS Bedrock and a local RoBERTa model.
           </p>
           <div className="pt-1 flex items-center justify-between text-[10px] text-indigo-200">
             <span className="flex items-center gap-1 font-semibold">
-              <ShieldCheck className="w-3 h-3 text-emerald-400" /> Production Mode
+              <ShieldCheck className="w-3 h-3 text-emerald-400" /> Server-side login
             </span>
-            <span className="font-mono text-[9px] text-slate-400">v2.4-capstone</span>
+            <span className="font-mono text-[9px] text-slate-400">v1.2</span>
           </div>
         </div>
       </aside>

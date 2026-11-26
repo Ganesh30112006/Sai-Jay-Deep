@@ -1,6 +1,7 @@
-import React, { useState } from "react";
-import { InsightItem } from "../types";
-import { generateAIInsights } from "../services/api";
+import React from "react";
+import { FeedbackItem, InsightsResponse } from "../types";
+import { sentimentCounts, topicStats, insightSourceLabel } from "../lib/stats";
+import { GENERAL_TOPIC } from "../lib/taxonomy";
 import {
   Sparkles,
   RefreshCw,
@@ -14,27 +15,20 @@ import {
 } from "lucide-react";
 
 interface Props {
-  insights: InsightItem[];
-  onRefreshInsights: (newInsights: InsightItem[]) => void;
+  feedbacks: FeedbackItem[];
+  insights: InsightsResponse | null;
+  isLoading: boolean;
+  onRefresh: () => void;
 }
 
-export const AiInsightsView: React.FC<Props> = ({
-  insights,
-  onRefreshInsights,
-}) => {
-  const [isGenerating, setIsGenerating] = useState(false);
-
-  const handleGenerate = async () => {
-    setIsGenerating(true);
-    try {
-      const fresh = await generateAIInsights();
-      onRefreshInsights(fresh);
-    } catch (e) {
-      console.error(e);
-    } finally {
-      setIsGenerating(false);
-    }
-  };
+export const AiInsightsView: React.FC<Props> = ({ feedbacks, insights, isLoading, onRefresh }) => {
+  const isGenerating = isLoading;
+  const handleGenerate = onRefresh;
+  const list = insights?.insights ?? [];
+  const c = sentimentCounts(feedbacks);
+  const topics = topicStats(feedbacks).filter((t) => t.name !== GENERAL_TOPIC);
+  const best = [...topics].filter((t) => t.positive > 0).sort((a, b) => b.positive - a.positive)[0];
+  const worst = [...topics].filter((t) => t.negative > 0).sort((a, b) => b.negative - a.negative)[0];
 
   const getImpactBadge = (impact: "High" | "Medium" | "Low") => {
     switch (impact) {
@@ -72,7 +66,7 @@ export const AiInsightsView: React.FC<Props> = ({
             AI-Generated Insights
           </h1>
           <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-            Automated synthesis extracting cross-channel customer pain points and revenue growth signals.
+            Insights calculated from your {feedbacks.length} stored reviews.
           </p>
         </div>
 
@@ -83,31 +77,40 @@ export const AiInsightsView: React.FC<Props> = ({
           className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-md shadow-indigo-200 transition-all flex items-center gap-2 disabled:opacity-70 self-start sm:self-auto"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${isGenerating ? "animate-spin" : ""}`} />
-          {isGenerating ? "Synthesizing with Gemini..." : "Generate New Insights"}
+          {isGenerating ? "Generating..." : "Regenerate Insights"}
         </button>
       </div>
 
-      {/* Strategic Summary Box */}
-      <div className="p-5 sm:p-6 bg-gradient-to-br from-indigo-950 via-slate-900 to-indigo-900 text-white rounded-2xl shadow-lg relative overflow-hidden">
-        <div className="relative z-10 space-y-3">
-          <div className="flex items-center gap-2">
-            <span className="px-2.5 py-0.5 rounded-full bg-indigo-500/30 text-indigo-300 text-[10px] font-bold border border-indigo-400/30">
-              Bi-Weekly Executive Digest
-            </span>
-            <span className="text-xs text-slate-400">Target Resolution: Sprint 42</span>
-          </div>
-          <h2 className="text-lg sm:text-xl font-black">
-            Customer Sentiment Index stands at 84.2% CSAT
-          </h2>
-          <p className="text-xs sm:text-sm text-slate-300 leading-relaxed max-w-3xl">
-            Product quality and unboxing presentation are driving 78% of 5-star reviews. However, support ticket wait times have created a negative sentiment pocket in customer service that warrants immediate automated ticket triage.
-          </p>
+      {/* Summary box, calculated from the data */}
+      <div className="p-5 sm:p-6 bg-gradient-to-br from-indigo-950 via-slate-900 to-indigo-900 text-white rounded-2xl shadow-lg">
+        <div className="space-y-3">
+          <span className="px-2.5 py-0.5 rounded-full bg-indigo-500/30 text-indigo-300 text-[10px] font-bold border border-indigo-400/30">
+            {insightSourceLabel(insights?.source) ? `Written by ${insightSourceLabel(insights?.source)} from your statistics` : "Rule-based, from your statistics"}
+          </span>
+          {feedbacks.length === 0 ? (
+            <h2 className="text-lg font-black">No feedback yet. Analyse some reviews to see insights here.</h2>
+          ) : (
+            <>
+              <h2 className="text-lg sm:text-xl font-black">
+                {c.positivePct}% of {c.total.toLocaleString()} reviews are positive and {c.negativePct}% are negative
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-300 leading-relaxed max-w-3xl">
+                {best ? `${best.name} receives the most praise (${best.positive} positive mentions). ` : ""}
+                {worst ? `${worst.name} has the most complaints (${worst.negative} negative mentions).` : "There are no complaints in the stored feedback."}
+              </p>
+            </>
+          )}
         </div>
       </div>
 
+      {isGenerating && list.length === 0 && <p className="text-xs text-slate-500">Generating insights...</p>}
+      {!isGenerating && feedbacks.length > 0 && list.length === 0 && (
+        <p className="text-xs text-slate-500">Not enough data for insights yet. Add more reviews and regenerate.</p>
+      )}
+
       {/* Insights Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {insights.map((item) => (
+        {list.map((item) => (
           <div
             key={item.id}
             className="p-5 bg-white rounded-2xl border border-slate-200 hover:border-indigo-300 shadow-xs hover:shadow-md transition-all flex flex-col justify-between"
@@ -141,7 +144,7 @@ export const AiInsightsView: React.FC<Props> = ({
               {item.metric && (
                 <div className="flex items-center gap-2 text-xs font-bold text-indigo-600 bg-indigo-50/70 px-3 py-1.5 rounded-xl border border-indigo-100/80 w-fit">
                   <TrendingUp className="w-3.5 h-3.5" />
-                  <span>Metric Signal: {item.metric}</span>
+                  <span>{item.metric}</span>
                 </div>
               )}
             </div>
@@ -150,7 +153,7 @@ export const AiInsightsView: React.FC<Props> = ({
               <div className="flex items-start gap-2">
                 <Lightbulb className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
                 <div>
-                  <span className="text-xs font-bold text-slate-900 block">Recommended Strategy:</span>
+                  <span className="text-xs font-bold text-slate-900 block">Suggested action:</span>
                   <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
                     {item.recommendation}
                   </p>

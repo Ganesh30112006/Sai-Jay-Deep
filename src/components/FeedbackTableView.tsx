@@ -1,5 +1,7 @@
-import React, { useState, useMemo } from "react";
-import { FeedbackItem } from "../types";
+import React, { useState, useMemo, useEffect } from "react";
+import { FeedbackItem, UserPreferences } from "../types";
+import { TOPICS, GENERAL_TOPIC } from "../lib/taxonomy";
+import { statusOf, SOURCE_LABEL } from "../lib/stats";
 import { exportFeedbacksToCSV } from "../services/api";
 import {
   Search,
@@ -19,16 +21,19 @@ import {
 
 interface Props {
   feedbacks: FeedbackItem[];
+  preferences: UserPreferences;
   onSelectFeedback: (item: FeedbackItem) => void;
-  initialSearchQuery?: string;
+  /** `n` changes on every new search request, so the same query can be applied twice. */
+  searchQuery: { q: string; n: number };
 }
 
 export const FeedbackTableView: React.FC<Props> = ({
   feedbacks,
+  preferences,
   onSelectFeedback,
-  initialSearchQuery = "",
+  searchQuery,
 }) => {
-  const [searchTerm, setSearchTerm] = useState(initialSearchQuery);
+  const [searchTerm, setSearchTerm] = useState(searchQuery.q);
   const [sentimentFilter, setSentimentFilter] = useState<string>("All");
   const [topicFilter, setTopicFilter] = useState<string>("All");
   const [statusFilter, setStatusFilter] = useState<string>("All");
@@ -36,15 +41,13 @@ export const FeedbackTableView: React.FC<Props> = ({
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 8;
 
-  const topicsList = [
-    "All",
-    "Product Quality",
-    "Delivery",
-    "Customer Support",
-    "Pricing",
-    "User Experience",
-    "Performance",
-  ];
+  // Apply searches started from the header or analytics page, even when this table is already open.
+  useEffect(() => {
+    setSearchTerm(searchQuery.q);
+    setCurrentPage(1);
+  }, [searchQuery.n, searchQuery.q]);
+
+  const topicsList = ["All", ...TOPICS, GENERAL_TOPIC];
 
   // Filter and sort logic
   const filteredFeedbacks = useMemo(() => {
@@ -55,7 +58,7 @@ export const FeedbackTableView: React.FC<Props> = ({
         // Topic filter
         if (topicFilter !== "All" && !item.topics.includes(topicFilter)) return false;
         // Status filter
-        if (statusFilter !== "All" && item.status !== statusFilter) return false;
+        if (statusFilter !== "All" && statusOf(item, preferences) !== statusFilter) return false;
         // Search term
         if (searchTerm.trim()) {
           const q = searchTerm.toLowerCase();
@@ -77,7 +80,7 @@ export const FeedbackTableView: React.FC<Props> = ({
         // default newest
         return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
       });
-  }, [feedbacks, sentimentFilter, topicFilter, statusFilter, searchTerm, sortBy]);
+  }, [feedbacks, sentimentFilter, topicFilter, statusFilter, searchTerm, sortBy, preferences]);
 
   // Pagination slice
   const totalPages = Math.max(1, Math.ceil(filteredFeedbacks.length / itemsPerPage));
@@ -87,7 +90,7 @@ export const FeedbackTableView: React.FC<Props> = ({
   }, [filteredFeedbacks, currentPage, itemsPerPage]);
 
   const handleExport = () => {
-    exportFeedbacksToCSV(filteredFeedbacks, "customer_feedback_filtered.csv");
+    exportFeedbacksToCSV(filteredFeedbacks, preferences, "customer_feedback_filtered.csv");
   };
 
   const getSentimentBadge = (sentiment: string) => {
@@ -125,7 +128,7 @@ export const FeedbackTableView: React.FC<Props> = ({
             Customer Feedback Database
           </h1>
           <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-            Query, filter, and inspect structured sentiment telemetry across {feedbacks.length} verified submissions.
+            Search, filter and inspect all {feedbacks.length} stored reviews.
           </p>
         </div>
 
@@ -141,7 +144,7 @@ export const FeedbackTableView: React.FC<Props> = ({
 
       {/* Filter and Search Bar */}
       <div className="p-4 sm:p-5 bg-white rounded-2xl border border-slate-200 shadow-xs space-y-3.5">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
           {/* Search input */}
           <div className="lg:col-span-2 relative">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -192,6 +195,23 @@ export const FeedbackTableView: React.FC<Props> = ({
             </select>
           </div>
 
+          {/* Status Filter */}
+          <div>
+            <select
+              value={statusFilter}
+              onChange={(e) => {
+                setStatusFilter(e.target.value);
+                setCurrentPage(1);
+              }}
+              className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl text-slate-800 font-medium focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-indigo-500/20"
+            >
+              <option value="All">All Statuses</option>
+              <option value="Analyzed">Analyzed</option>
+              <option value="Flagged">Flagged</option>
+              <option value="Needs Review">Needs Review</option>
+            </select>
+          </div>
+
           {/* Sort By */}
           <div>
             <select
@@ -228,12 +248,13 @@ export const FeedbackTableView: React.FC<Props> = ({
               {sent}
             </button>
           ))}
-          {(searchTerm || sentimentFilter !== "All" || topicFilter !== "All") && (
+          {(searchTerm || sentimentFilter !== "All" || topicFilter !== "All" || statusFilter !== "All") && (
             <button
               onClick={() => {
                 setSearchTerm("");
                 setSentimentFilter("All");
                 setTopicFilter("All");
+                setStatusFilter("All");
                 setCurrentPage(1);
               }}
               className="text-[11px] font-semibold text-rose-600 hover:underline ml-auto"
@@ -257,6 +278,7 @@ export const FeedbackTableView: React.FC<Props> = ({
                 <th className="p-4">Topics</th>
                 <th className="p-4">Date</th>
                 <th className="p-4">Status</th>
+                <th className="p-4">Engine</th>
                 <th className="p-4 pr-6 text-right">Action</th>
               </tr>
             </thead>
@@ -299,10 +321,13 @@ export const FeedbackTableView: React.FC<Props> = ({
                       {item.createdAt}
                     </td>
                     <td className="p-4 whitespace-nowrap">
-                      <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-700 border border-slate-200">
-                        {item.status}
-                      </span>
+                      {(() => {
+                        const st = statusOf(item, preferences);
+                        const cls = st === "Flagged" ? "bg-rose-50 text-rose-700 border-rose-200" : st === "Needs Review" ? "bg-amber-50 text-amber-700 border-amber-200" : "bg-slate-100 text-slate-700 border-slate-200";
+                        return <span className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold border ${cls}`}>{st}</span>;
+                      })()}
                     </td>
+                    <td className="p-4 whitespace-nowrap text-[11px] text-slate-500">{SOURCE_LABEL[item.source || "unknown"]}</td>
                     <td className="p-4 pr-6 text-right whitespace-nowrap">
                       <button
                         onClick={(e) => {
@@ -319,7 +344,7 @@ export const FeedbackTableView: React.FC<Props> = ({
                 ))
               ) : (
                 <tr>
-                  <td colSpan={8} className="p-12 text-center text-slate-400">
+                  <td colSpan={9} className="p-12 text-center text-slate-400">
                     <p className="text-sm font-semibold text-slate-600">No customer feedback matched your search criteria.</p>
                     <p className="text-xs mt-1">Try relaxing filters or search terms.</p>
                   </td>

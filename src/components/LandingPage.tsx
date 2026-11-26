@@ -139,16 +139,16 @@ export const LandingPage: React.FC<Props> = ({
               {/* Trust & Proof points */}
               <div className="pt-6 grid grid-cols-3 gap-4 border-t border-slate-200/80 max-w-lg">
                 <div>
-                  <div className="text-xl sm:text-2xl font-black text-slate-900">12,400+</div>
-                  <div className="text-xs font-medium text-slate-500 mt-0.5">Reviews Processed</div>
+                  <div className="text-xl sm:text-2xl font-black text-slate-900">3 + 8</div>
+                  <div className="text-xs font-medium text-slate-500 mt-0.5">Sentiment classes and business topics</div>
                 </div>
                 <div>
-                  <div className="text-xl sm:text-2xl font-black text-indigo-600">96.4%</div>
-                  <div className="text-xs font-medium text-slate-500 mt-0.5">NLP Accuracy</div>
+                  <div className="text-xl sm:text-2xl font-black text-indigo-600">2 engines</div>
+                  <div className="text-xs font-medium text-slate-500 mt-0.5">Amazon Nova on AWS Bedrock, with a local RoBERTa model as backup</div>
                 </div>
                 <div>
-                  <div className="text-xl sm:text-2xl font-black text-emerald-600">&lt; 1.2s</div>
-                  <div className="text-xs font-medium text-slate-500 mt-0.5">Real-time Latency</div>
+                  <div className="text-xl sm:text-2xl font-black text-emerald-600">500 rows</div>
+                  <div className="text-xs font-medium text-slate-500 mt-0.5">Per CSV upload</div>
                 </div>
               </div>
             </div>
@@ -167,10 +167,10 @@ export const LandingPage: React.FC<Props> = ({
                       <div className="w-3 h-3 rounded-full bg-rose-400" />
                       <div className="w-3 h-3 rounded-full bg-amber-400" />
                       <div className="w-3 h-3 rounded-full bg-emerald-400" />
-                      <span className="text-[11px] font-semibold text-slate-400 ml-2">Live AI Telemetry</span>
+                      <span className="text-[11px] font-semibold text-slate-400 ml-2">Example dashboard</span>
                     </div>
                     <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
-                      Active Stream
+                      Illustration only
                     </span>
                   </div>
 
@@ -237,7 +237,7 @@ export const LandingPage: React.FC<Props> = ({
                   <div className="p-3 bg-gradient-to-r from-indigo-50 to-purple-50 rounded-xl border border-indigo-100 text-xs">
                     <div className="flex items-center gap-1.5 text-indigo-900 font-bold mb-1">
                       <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
-                      AI Live Insight
+                      Example insight
                     </div>
                     <p className="text-slate-700 leading-snug text-[11px]">
                       "Delivery speed praise surged by 18%, while customer support complaints reflect peak response wait times."
@@ -419,7 +419,7 @@ export const LandingPage: React.FC<Props> = ({
                 Classify individual comments or thousands of reviews as Positive, Negative, or Neutral with statistical confidence percentages.
               </p>
               <div className="flex items-center gap-2 text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-md w-fit">
-                <CheckCircle2 className="w-3.5 h-3.5" /> High Precision Confidence Scoring
+                <CheckCircle2 className="w-3.5 h-3.5" /> Confidence score on every result
               </div>
             </div>
 

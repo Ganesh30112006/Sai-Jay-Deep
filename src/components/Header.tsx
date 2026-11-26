@@ -1,5 +1,6 @@
 import React, { useState } from "react";
-import { UserProfile } from "../types";
+import { UserProfile, FeedbackItem, UserPreferences, EngineStatus } from "../types";
+import { statusOf, toDay, llmLabel } from "../lib/stats";
 import {
   Sparkles,
   Bell,
@@ -7,7 +8,6 @@ import {
   Menu,
   X,
   ExternalLink,
-  CheckCircle2,
   AlertTriangle,
   FileText,
   User,
@@ -17,8 +17,11 @@ import {
 
 interface Props {
   user: UserProfile | null;
-  activeView: string;
+  feedbacks: FeedbackItem[];
+  preferences: UserPreferences;
+  engineStatus: EngineStatus | null;
   onNavigate: (view: string) => void;
+  onSelectFeedback: (item: FeedbackItem) => void;
   onOpenAuth: () => void;
   onLogout: () => void;
   onGoToLanding: () => void;
@@ -29,8 +32,11 @@ interface Props {
 
 export const Header: React.FC<Props> = ({
   user,
-  activeView,
+  feedbacks,
+  preferences,
+  engineStatus,
   onNavigate,
+  onSelectFeedback,
   onOpenAuth,
   onLogout,
   onGoToLanding,
@@ -42,32 +48,35 @@ export const Header: React.FC<Props> = ({
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [searchVal, setSearchVal] = useState("");
 
-  const notifications = [
-    {
-      id: 1,
-      title: "Batch Analysis Complete",
-      desc: "25 customer feedback items processed successfully via NLP.",
-      time: "10m ago",
-      type: "success",
-      icon: CheckCircle2,
-    },
-    {
-      id: 2,
-      title: "Support Latency Alert",
-      desc: "Negative sentiment in Customer Support increased by 14%.",
-      time: "1h ago",
-      type: "alert",
+  // Notifications are built from the stored feedback: recent complaints and results that need a human check.
+  const today = toDay(new Date());
+  const recentFlagged = feedbacks
+    .filter((f) => statusOf(f, preferences) === "Flagged" && today - toDay(f.createdAt) <= 7)
+    .sort((x, y) => y.createdAt.localeCompare(x.createdAt));
+  const needsReview = feedbacks.filter((f) => statusOf(f, preferences) === "Needs Review");
+  const notifications: Array<{ id: string; title: string; desc: string; time: string; type: "alert" | "info"; icon: typeof AlertTriangle; item?: FeedbackItem }> = [
+    ...recentFlagged.slice(0, 4).map((f) => ({
+      id: f.id,
+      title: `Complaint: ${f.complaintCategory || f.topics[0] || "General"}`,
+      desc: `${f.customerName}: "${f.feedbackText.slice(0, 90)}"`,
+      time: f.createdAt,
+      type: "alert" as const,
       icon: AlertTriangle,
-    },
-    {
-      id: 3,
-      title: "Weekly AI Executive Report Ready",
-      desc: "Automated analysis report generated for management review.",
-      time: "3h ago",
-      type: "info",
-      icon: FileText,
-    },
+      item: f,
+    })),
+    ...(needsReview.length
+      ? [{ id: "review", title: `${needsReview.length} result${needsReview.length === 1 ? "" : "s"} need review`, desc: `Confidence below ${preferences.confidenceThreshold}%. Check them in the feedback table.`, time: "", type: "info" as const, icon: FileText }]
+      : []),
   ];
+
+  const llmName = llmLabel(engineStatus?.llm, false);
+  const engineBadge = llmName && engineStatus?.llm.available
+    ? { text: llmName, cls: "bg-emerald-50 text-emerald-700 border-emerald-200" }
+    : llmName && engineStatus?.llm.configured && engineStatus.localModel.state !== "error"
+    ? { text: `${llmName} paused, using local model`, cls: "bg-amber-50 text-amber-700 border-amber-200" }
+    : engineStatus?.localModel.state === "error"
+    ? { text: "No engine available", cls: "bg-rose-50 text-rose-700 border-rose-200" }
+    : { text: engineStatus?.localModel.state === "ready" ? "Local AI model" : "Local AI model (loading)", cls: "bg-slate-50 text-slate-700 border-slate-200" };
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -97,9 +106,9 @@ export const Header: React.FC<Props> = ({
           <div>
             <div className="text-sm font-extrabold text-slate-900 tracking-tight flex items-center gap-1.5">
               <span>AI Customer Feedback Analyzer</span>
-              <span className="hidden sm:inline-block px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                Gemini 3.8 Live
-              </span>
+              {engineStatus && (
+                <span className={`hidden sm:inline-block px-1.5 py-0.5 rounded text-[9px] font-bold border ${engineBadge.cls}`}>{engineBadge.text}</span>
+              )}
             </div>
           </div>
         </div>
@@ -140,29 +149,38 @@ export const Header: React.FC<Props> = ({
             className="relative p-2 text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-xl transition-colors"
           >
             <Bell className="w-4 h-4" />
-            <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-indigo-600 ring-2 ring-white" />
+            {notifications.length > 0 && <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-indigo-600 ring-2 ring-white" />}
           </button>
 
           {showNotifications && (
             <div className="absolute right-0 mt-2 w-80 bg-white rounded-2xl shadow-xl border border-slate-200 p-4 z-50 animate-in fade-in duration-150">
               <div className="flex items-center justify-between pb-3 border-b border-slate-100">
                 <span className="text-xs font-bold text-slate-900">Notifications</span>
-                <span className="text-[10px] font-semibold text-indigo-600 cursor-pointer">Mark all as read</span>
+                <span className="text-[10px] font-semibold text-slate-400">Last 7 days</span>
               </div>
               <div className="mt-2 space-y-2.5">
+                {notifications.length === 0 && <p className="text-xs text-slate-500 p-2.5">No new complaints in the last 7 days.</p>}
                 {notifications.map((n) => {
                   const Icon = n.icon;
                   return (
-                    <div key={n.id} className="p-2.5 rounded-xl hover:bg-slate-50 transition-colors flex items-start gap-2.5">
+                    <button
+                      key={n.id}
+                      onClick={() => {
+                        setShowNotifications(false);
+                        if (n.item) onSelectFeedback(n.item);
+                        else onNavigate("feedback");
+                      }}
+                      className="w-full text-left p-2.5 rounded-xl hover:bg-slate-50 transition-colors flex items-start gap-2.5"
+                    >
                       <div className={`p-1.5 rounded-lg ${n.type === "alert" ? "bg-amber-50 text-amber-600" : "bg-indigo-50 text-indigo-600"} shrink-0 mt-0.5`}>
                         <Icon className="w-3.5 h-3.5" />
                       </div>
                       <div className="min-w-0 flex-1">
                         <div className="text-xs font-bold text-slate-800 truncate">{n.title}</div>
                         <div className="text-[11px] text-slate-500 line-clamp-2 mt-0.5">{n.desc}</div>
-                        <div className="text-[9px] text-slate-400 mt-1">{n.time}</div>
+                        {n.time && <div className="text-[9px] text-slate-400 mt-1">{n.time}</div>}
                       </div>
-                    </div>
+                    </button>
                   );
                 })}
               </div>

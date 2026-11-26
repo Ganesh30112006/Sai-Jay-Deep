@@ -6,3 +6,8 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Local data written by the server (users, sessions, feedback)
+data/
+# Downloaded AI model files
+.cache/

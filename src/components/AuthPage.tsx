@@ -1,6 +1,5 @@
 import React, { useState, useEffect } from "react";
-import { UserProfile } from "../types";
-import { registerUser, authenticateUser, setSession } from "../services/auth";
+import { registerUser, login, type SessionInfo } from "../services/auth";
 import {
   Sparkles,
   Lock,
@@ -23,13 +22,16 @@ interface Props {
     type: "success" | "warning" | "error";
     message: string;
   } | null;
-  onLoginSuccess: (user: UserProfile, token: string) => void;
+  /** Demo login details, present only when the server has the demo account switched on. */
+  demo?: { email: string; password: string };
+  onLoginSuccess: (session: SessionInfo) => void;
   onGoToLanding: () => void;
 }
 
 export const AuthPage: React.FC<Props> = ({
   initialMode = "login",
   initialNotice = null,
+  demo,
   onLoginSuccess,
   onGoToLanding,
 }) => {
@@ -48,7 +50,6 @@ export const AuthPage: React.FC<Props> = ({
 
   // UI state
   const [showPassword, setShowPassword] = useState(false);
-  const [rememberMe, setRememberMe] = useState(true);
   const [isLoading, setIsLoading] = useState(false);
 
   // Status banners
@@ -90,7 +91,7 @@ export const AuthPage: React.FC<Props> = ({
   };
 
   // SIGNUP SUBMISSION
-  const handleSignupSubmit = (e: React.FormEvent) => {
+  const handleSignupSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     clearNotices();
 
@@ -107,8 +108,8 @@ export const AuthPage: React.FC<Props> = ({
       setErrorMessage("Please create a password.");
       return;
     }
-    if (signupPassword.length < 6) {
-      setErrorMessage("Password must be at least 6 characters long.");
+    if (signupPassword.length < 8) {
+      setErrorMessage("Password must be at least 8 characters long.");
       return;
     }
     if (signupPassword !== signupConfirmPassword) {
@@ -117,82 +118,59 @@ export const AuthPage: React.FC<Props> = ({
     }
 
     setIsLoading(true);
-
-    setTimeout(() => {
-      // 2. Create the user account in persistent store
-      const result = registerUser({
+    try {
+      await registerUser({
         name: signupName,
         email: signupEmail,
         password: signupPassword,
-        role: signupRole || "Customer Experience Lead",
-        company: signupCompany || "Global Enterprises",
+        role: signupRole || undefined,
+        company: signupCompany || undefined,
       });
-
+    } catch (err: any) {
       setIsLoading(false);
-
-      if (!result.success) {
-        setErrorMessage(result.error || "Failed to create account. Please try again.");
-        return;
-      }
-
-      const registeredEmailCopy = signupEmail.trim();
-
-      // 4. Clear the signup form
-      setSignupName("");
-      setSignupEmail("");
-      setSignupRole("");
-      setSignupCompany("");
-      setSignupPassword("");
-      setSignupConfirmPassword("");
-
-      // 3. Show success message: “Account created successfully! Please log in to continue.”
-      // 5. Redirect user to Login page
-      // 6. DO NOT create an authenticated session automatically
-      // 7. DO NOT redirect directly to the Dashboard
-      setMode("login");
-      setLoginEmail(registeredEmailCopy);
-      setLoginPassword("");
-      setSuccessMessage("Account created successfully! Please log in to continue.");
-    }, 400);
+      setErrorMessage(err?.message || "Failed to create account. Please try again.");
+      return;
+    }
+    setIsLoading(false);
+    const registeredEmailCopy = signupEmail.trim();
+    setSignupName("");
+    setSignupEmail("");
+    setSignupRole("");
+    setSignupCompany("");
+    setSignupPassword("");
+    setSignupConfirmPassword("");
+    // Account created: send the user to the login form (no automatic login).
+    setMode("login");
+    setLoginEmail(registeredEmailCopy);
+    setLoginPassword("");
+    setSuccessMessage("Account created successfully! Please log in to continue.");
   };
 
   // LOGIN SUBMISSION
-  const handleLoginSubmit = (e: React.FormEvent) => {
+  const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     clearNotices();
-
     if (!loginEmail.trim() || !loginPassword) {
-      setErrorMessage("Invalid email or password. Please try again.");
+      setErrorMessage("Please enter your email and password.");
       return;
     }
-
     setIsLoading(true);
-
-    setTimeout(() => {
-      // Authenticate against stored users
-      const authResult = authenticateUser(loginEmail, loginPassword);
+    try {
+      const session = await login(loginEmail, loginPassword);
+      onLoginSuccess(session);
+    } catch (err: any) {
+      setErrorMessage(err?.message || "Invalid email or password. Please try again.");
+    } finally {
       setIsLoading(false);
-
-      if (!authResult.success || !authResult.user || !authResult.token) {
-        // INVALID LOGIN: Show "Invalid email or password. Please try again."
-        setErrorMessage("Invalid email or password. Please try again.");
-        return;
-      }
-
-      // Valid credentials:
-      // -> Authenticate the user
-      // -> Create the login session/token
-      // -> Redirect to Dashboard
-      setSession(authResult.token, authResult.user);
-      onLoginSuccess(authResult.user, authResult.token);
-    }, 350);
+    }
   };
 
   // Demo auto-fill helper
   const handleUseDemoCredentials = () => {
+    if (!demo) return;
     clearNotices();
-    setLoginEmail("rahul.sharma@enterprise-demo.com");
-    setLoginPassword("password123");
+    setLoginEmail(demo.email);
+    setLoginPassword(demo.password);
   };
 
   return (
@@ -307,12 +285,12 @@ export const AuthPage: React.FC<Props> = ({
           )}
 
           {/* Demo Credentials Box for evaluators */}
-          {mode === "login" && (
+          {mode === "login" && demo && (
             <div className="mt-4 p-3 rounded-xl bg-indigo-50/70 border border-indigo-100 flex flex-col gap-2">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-bold text-indigo-950 flex items-center gap-1.5">
                   <ShieldCheck className="w-3.5 h-3.5 text-indigo-600" />
-                  Pre-configured Demo Account:
+                  Demo account (for presentations):
                 </span>
                 <button
                   type="button"
@@ -324,8 +302,8 @@ export const AuthPage: React.FC<Props> = ({
                 </button>
               </div>
               <div className="text-[11px] font-mono text-slate-600 bg-white/80 p-2 rounded-lg border border-indigo-100/80 flex flex-col sm:flex-row sm:items-center justify-between gap-1">
-                <span>rahul.sharma@enterprise-demo.com</span>
-                <span className="text-slate-400 font-sans sm:border-l sm:border-slate-200 sm:pl-2">Pass: password123</span>
+                <span>{demo.email}</span>
+                <span className="text-slate-400 font-sans sm:border-l sm:border-slate-200 sm:pl-2">Pass: {demo.password}</span>
               </div>
             </div>
           )}
@@ -343,7 +321,7 @@ export const AuthPage: React.FC<Props> = ({
                     required
                     value={loginEmail}
                     onChange={(e) => setLoginEmail(e.target.value)}
-                    placeholder="e.g. rahul.sharma@enterprise-demo.com"
+                    placeholder="you@company.com"
                     className="w-full pl-9 pr-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 transition-all font-medium"
                   />
                 </div>
@@ -352,17 +330,6 @@ export const AuthPage: React.FC<Props> = ({
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="block text-xs font-semibold text-slate-700">Password</label>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      alert(
-                        "Demo helper: You can use 'password123' or the password specified during Sign Up."
-                      )
-                    }
-                    className="text-[11px] font-medium text-indigo-600 hover:text-indigo-700"
-                  >
-                    Forgot password?
-                  </button>
                 </div>
                 <div className="relative">
                   <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -386,17 +353,7 @@ export const AuthPage: React.FC<Props> = ({
                 </div>
               </div>
 
-              <div className="flex items-center justify-between text-xs pt-1">
-                <label className="flex items-center gap-2 text-slate-600 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={rememberMe}
-                    onChange={(e) => setRememberMe(e.target.checked)}
-                    className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                  />
-                  <span>Remember me for 30 days</span>
-                </label>
-              </div>
+              <p className="text-[11px] text-slate-500 pt-1">You stay logged in on this device for 7 days, or until you log out.</p>
 
               <button
                 id="login-submit-button"
@@ -514,7 +471,7 @@ export const AuthPage: React.FC<Props> = ({
                     minLength={6}
                     value={signupPassword}
                     onChange={(e) => setSignupPassword(e.target.value)}
-                    placeholder="At least 6 characters"
+                    placeholder="At least 8 characters"
                     className="w-full pl-9 pr-10 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 transition-all font-medium"
                   />
                   <button
