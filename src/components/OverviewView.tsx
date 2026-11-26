@@ -1,6 +1,6 @@
 import React, { useState } from "react";
-import { FeedbackItem, InsightItem } from "../types";
-import { SENTIMENT_TRENDS, TOPICS_DATA } from "../data/demoData";
+import { FeedbackItem, InsightsResponse } from "../types";
+import { TimeRange, RANGE_DAYS, inWindow, sentimentCounts, periodChange, sentimentTrend, topicStats, formatChange, PeriodChange, insightSourceLabel } from "../lib/stats";
 import {
   TrendingUp,
   TrendingDown,
@@ -34,9 +34,19 @@ import {
 
 interface Props {
   feedbacks: FeedbackItem[];
-  insights: InsightItem[];
+  insights: InsightsResponse | null;
   onSelectFeedback: (item: FeedbackItem) => void;
   onNavigate: (view: string) => void;
+  onLoadSample: () => void;
+}
+
+const share = (sentiment: string) => (xs: FeedbackItem[]) => (xs.length ? (xs.filter((f) => f.sentiment === sentiment).length / xs.length) * 100 : 0);
+
+/** Change in a percentage share, shown in percentage points. */
+function pointsText(c: PeriodChange): string {
+  if (c.changePct === null) return "No earlier data to compare";
+  const d = Math.round((c.current - c.previous) * 10) / 10;
+  return `${d > 0 ? "↑" : d < 0 ? "↓" : "→"} ${Math.abs(d)} pts vs previous period`;
 }
 
 export const OverviewView: React.FC<Props> = ({
@@ -44,31 +54,26 @@ export const OverviewView: React.FC<Props> = ({
   insights,
   onSelectFeedback,
   onNavigate,
+  onLoadSample,
 }) => {
-  const [timeRange, setTimeRange] = useState<"7 Days" | "30 Days" | "3 Months" | "1 Year">("30 Days");
+  const [timeRange, setTimeRange] = useState<TimeRange>("All Time");
 
-  // Dynamic counts based on current feedbacks
-  const totalFeedbackCount = feedbacks.length > 22 ? 12458 + (feedbacks.length - 22) : 12458;
-  const positiveCount = Math.round(totalFeedbackCount * 0.63);
-  const negativeCount = Math.round(totalFeedbackCount * 0.17);
-  const neutralCount = totalFeedbackCount - positiveCount - negativeCount;
-
-  // Donut chart data
+  // Every number below is calculated from the user's stored feedback for the selected time range.
+  const days = RANGE_DAYS[timeRange];
+  const scoped = inWindow(feedbacks, days);
+  const c = sentimentCounts(scoped);
+  const volChange = periodChange(feedbacks, days, (xs) => xs.length);
+  const posChange = periodChange(feedbacks, days, share("Positive"));
+  const negChange = periodChange(feedbacks, days, share("Negative"));
   const donutData = [
-    { name: "Positive", value: 63, color: "#10b981" },
-    { name: "Neutral", value: 20, color: "#fbbf24" },
-    { name: "Negative", value: 17, color: "#f43f5e" },
-  ];
-
-  // Bar distribution data
-  const barDistributionData = [
-    { name: "Positive", count: positiveCount, fill: "#10b981" },
-    { name: "Neutral", count: neutralCount, fill: "#fbbf24" },
-    { name: "Negative", count: negativeCount, fill: "#f43f5e" },
-  ];
-
-  // Trends data
-  const trendsData = SENTIMENT_TRENDS[timeRange];
+    { name: "Positive", value: c.positive, color: "#10b981" },
+    { name: "Neutral", value: c.neutral, color: "#fbbf24" },
+    { name: "Negative", value: c.negative, color: "#f43f5e" },
+  ].filter((d) => d.value > 0);
+  const trendsData = sentimentTrend(feedbacks, timeRange);
+  const topTopics = topicStats(scoped).slice(0, 6);
+  const recent = [...feedbacks].sort((x, y) => y.createdAt.localeCompare(x.createdAt)).slice(0, 5);
+  const topInsight = insights?.insights[0];
 
   return (
     <div className="space-y-6">
@@ -85,7 +90,7 @@ export const OverviewView: React.FC<Props> = ({
 
         {/* Time range selector */}
         <div className="flex items-center gap-1 p-1 bg-white border border-slate-200 rounded-xl shadow-xs self-start sm:self-auto">
-          {(["7 Days", "30 Days", "3 Months", "1 Year"] as const).map((range) => (
+          {(["7 Days", "30 Days", "3 Months", "1 Year", "All Time"] as const).map((range) => (
             <button
               key={range}
               id={`time-range-${range.replace(/\s+/g, "-").toLowerCase()}`}
@@ -102,6 +107,23 @@ export const OverviewView: React.FC<Props> = ({
         </div>
       </div>
 
+      {feedbacks.length === 0 && (
+        <div className="p-8 bg-white rounded-2xl border border-dashed border-slate-300 text-center space-y-3">
+          <h2 className="text-base font-bold text-slate-900">No feedback yet</h2>
+          <p className="text-xs text-slate-500 max-w-md mx-auto">
+            Analyse a review or upload a CSV file to fill this dashboard. You can also load 22 sample reviews to try the app; they are marked as sample data.
+          </p>
+          <div className="flex items-center justify-center gap-2.5">
+            <button onClick={() => onNavigate("analyze")} className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold">
+              Analyse feedback
+            </button>
+            <button onClick={onLoadSample} className="px-4 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold border border-slate-200">
+              Load sample data
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {/* Card 1: Total Feedback */}
@@ -114,11 +136,10 @@ export const OverviewView: React.FC<Props> = ({
           </div>
           <div className="mt-3">
             <div className="text-2xl sm:text-3xl font-black text-slate-900">
-              {totalFeedbackCount.toLocaleString()}
+              {c.total.toLocaleString()}
             </div>
-            <div className="mt-1 flex items-center gap-1.5 text-xs font-semibold text-emerald-600">
-              <TrendingUp className="w-3.5 h-3.5" />
-              <span>↑ 12.5% from last month</span>
+            <div className="mt-1 flex items-center gap-1.5 text-xs font-semibold text-slate-500">
+              <span>{formatChange(volChange)}</span>
             </div>
           </div>
         </div>
@@ -134,15 +155,14 @@ export const OverviewView: React.FC<Props> = ({
           <div className="mt-3">
             <div className="flex items-baseline gap-2">
               <span className="text-2xl sm:text-3xl font-black text-slate-900">
-                {positiveCount.toLocaleString()}
+                {c.positive.toLocaleString()}
               </span>
               <span className="text-sm font-bold text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-100">
-                63%
+                {c.positivePct}%
               </span>
             </div>
-            <div className="mt-1 flex items-center gap-1.5 text-xs font-semibold text-emerald-600">
-              <TrendingUp className="w-3.5 h-3.5" />
-              <span>↑ 4.2% positive sentiment growth</span>
+            <div className="mt-1 flex items-center gap-1.5 text-xs font-semibold text-slate-500">
+              <span>{pointsText(posChange)}</span>
             </div>
           </div>
         </div>
@@ -158,15 +178,14 @@ export const OverviewView: React.FC<Props> = ({
           <div className="mt-3">
             <div className="flex items-baseline gap-2">
               <span className="text-2xl sm:text-3xl font-black text-slate-900">
-                {negativeCount.toLocaleString()}
+                {c.negative.toLocaleString()}
               </span>
               <span className="text-sm font-bold text-rose-600 bg-rose-50 px-2 py-0.5 rounded-md border border-rose-100">
-                17%
+                {c.negativePct}%
               </span>
             </div>
-            <div className="mt-1 flex items-center gap-1.5 text-xs font-semibold text-rose-600">
-              <TrendingDown className="w-3.5 h-3.5" />
-              <span>↓ 1.8% reduced complaint rate</span>
+            <div className="mt-1 flex items-center gap-1.5 text-xs font-semibold text-slate-500">
+              <span>{pointsText(negChange)}</span>
             </div>
           </div>
         </div>
@@ -182,21 +201,21 @@ export const OverviewView: React.FC<Props> = ({
           <div className="mt-3">
             <div className="flex items-baseline gap-2">
               <span className="text-2xl sm:text-3xl font-black text-slate-900">
-                {neutralCount.toLocaleString()}
+                {c.neutral.toLocaleString()}
               </span>
               <span className="text-sm font-bold text-amber-600 bg-amber-50 px-2 py-0.5 rounded-md border border-amber-100">
-                20%
+                {c.neutralPct}%
               </span>
             </div>
             <div className="mt-1 flex items-center gap-1.5 text-xs font-semibold text-slate-500">
-              <span>Balanced customer inquiries</span>
+              <span>Mixed or factual feedback</span>
             </div>
           </div>
         </div>
       </div>
 
       {/* AI Highlights Banner */}
-      {insights.length > 0 && (
+      {topInsight && (
         <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-indigo-900 via-indigo-950 to-purple-950 text-white shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-start gap-3">
             <div className="p-2 rounded-xl bg-indigo-500/20 border border-indigo-400/30 text-indigo-300 shrink-0 mt-0.5">
@@ -205,17 +224,17 @@ export const OverviewView: React.FC<Props> = ({
             <div>
               <div className="flex items-center gap-2">
                 <span className="text-xs font-bold text-indigo-300 uppercase tracking-wider">
-                  Top AI Synthesis
+                  {insightSourceLabel(insights?.source) ? `Top AI insight (${insightSourceLabel(insights?.source)})` : "Top insight (from your data)"}
                 </span>
                 <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-400/20 text-emerald-300 font-semibold border border-emerald-400/30">
-                  {insights[0].impact} Impact
+                  {topInsight.impact} Impact
                 </span>
               </div>
               <h3 className="text-sm font-bold text-white mt-1">
-                {insights[0].title}
+                {topInsight.title}
               </h3>
               <p className="text-xs text-indigo-200 mt-1 max-w-3xl">
-                Recommendation: {insights[0].recommendation}
+                Recommendation: {topInsight.recommendation}
               </p>
             </div>
           </div>
@@ -234,9 +253,9 @@ export const OverviewView: React.FC<Props> = ({
         <div className="lg:col-span-8 p-5 sm:p-6 bg-white rounded-2xl border border-slate-200 shadow-xs">
           <div className="flex items-center justify-between mb-4">
             <div>
-              <h3 className="text-sm font-bold text-slate-900">Sentiment Velocity Over Time</h3>
+              <h3 className="text-sm font-bold text-slate-900">Sentiment Over Time</h3>
               <p className="text-xs text-slate-500">
-                Tracking positive, neutral, and negative ratio for {timeRange.toLowerCase()}
+                Share of positive, neutral and negative reviews ({timeRange.toLowerCase()}); gaps mean no reviews on those dates
               </p>
             </div>
             <div className="flex items-center gap-3 text-xs font-medium">
@@ -277,9 +296,9 @@ export const OverviewView: React.FC<Props> = ({
                     boxShadow: "0 10px 15px -3px rgba(0,0,0,0.1)",
                   }}
                 />
-                <Area type="monotone" dataKey="positive" stroke="#10b981" strokeWidth={2.5} fillOpacity={1} fill="url(#colorPos)" name="Positive %" />
-                <Area type="monotone" dataKey="neutral" stroke="#fbbf24" strokeWidth={2} fillOpacity={0} fill="#fbbf24" name="Neutral %" />
-                <Area type="monotone" dataKey="negative" stroke="#f43f5e" strokeWidth={2.5} fillOpacity={1} fill="url(#colorNeg)" name="Negative %" />
+                <Area connectNulls type="monotone" dataKey="positive" stroke="#10b981" strokeWidth={2.5} fillOpacity={1} fill="url(#colorPos)" name="Positive %" />
+                <Area connectNulls type="monotone" dataKey="neutral" stroke="#fbbf24" strokeWidth={2} fillOpacity={0} fill="#fbbf24" name="Neutral %" />
+                <Area connectNulls type="monotone" dataKey="negative" stroke="#f43f5e" strokeWidth={2.5} fillOpacity={1} fill="url(#colorNeg)" name="Negative %" />
               </AreaChart>
             </ResponsiveContainer>
           </div>
@@ -308,7 +327,7 @@ export const OverviewView: React.FC<Props> = ({
                     ))}
                   </Pie>
                   <Tooltip
-                    formatter={(val) => [`${val}%`, "Share"]}
+                    formatter={(val) => [`${val} reviews`, "Count"]}
                     contentStyle={{
                       backgroundColor: "#ffffff",
                       borderRadius: "12px",
@@ -320,7 +339,7 @@ export const OverviewView: React.FC<Props> = ({
               </ResponsiveContainer>
               {/* Center Donut Label */}
               <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-                <span className="text-2xl font-black text-slate-900">63%</span>
+                <span className="text-2xl font-black text-slate-900">{c.positivePct}%</span>
                 <span className="text-[10px] font-bold text-emerald-600 uppercase tracking-wider">Positive</span>
               </div>
             </div>
@@ -331,19 +350,19 @@ export const OverviewView: React.FC<Props> = ({
               <span className="flex items-center gap-2 font-medium text-slate-700">
                 <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" /> Positive
               </span>
-              <span className="font-bold text-slate-900">63% (7,842)</span>
+              <span className="font-bold text-slate-900">{c.positivePct}% ({c.positive.toLocaleString()})</span>
             </div>
             <div className="flex items-center justify-between text-xs">
               <span className="flex items-center gap-2 font-medium text-slate-700">
                 <span className="w-2.5 h-2.5 rounded-full bg-amber-400" /> Neutral
               </span>
-              <span className="font-bold text-slate-900">20% (2,512)</span>
+              <span className="font-bold text-slate-900">{c.neutralPct}% ({c.neutral.toLocaleString()})</span>
             </div>
             <div className="flex items-center justify-between text-xs">
               <span className="flex items-center gap-2 font-medium text-slate-700">
                 <span className="w-2.5 h-2.5 rounded-full bg-rose-500" /> Negative
               </span>
-              <span className="font-bold text-slate-900">17% (2,104)</span>
+              <span className="font-bold text-slate-900">{c.negativePct}% ({c.negative.toLocaleString()})</span>
             </div>
           </div>
         </div>
@@ -356,7 +375,7 @@ export const OverviewView: React.FC<Props> = ({
           <div className="flex items-center justify-between mb-4">
             <div>
               <h3 className="text-sm font-bold text-slate-900">Top Detected Topics</h3>
-              <p className="text-xs text-slate-500">Distribution by volume percentage</p>
+              <p className="text-xs text-slate-500">Share of reviews that mention each topic</p>
             </div>
             <button
               onClick={() => onNavigate("analytics")}
@@ -367,7 +386,8 @@ export const OverviewView: React.FC<Props> = ({
           </div>
 
           <div className="space-y-3.5">
-            {TOPICS_DATA.map((topic, i) => (
+            {topTopics.length === 0 && <p className="text-xs text-slate-400">No reviews in this period.</p>}
+            {topTopics.map((topic, i) => (
               <div key={i} className="space-y-1.5">
                 <div className="flex items-center justify-between text-xs font-semibold text-slate-700">
                   <span>{topic.name}</span>
@@ -393,7 +413,7 @@ export const OverviewView: React.FC<Props> = ({
             <div className="flex items-center justify-between mb-4">
               <div>
                 <h3 className="text-sm font-bold text-slate-900">Recent Customer Reviews</h3>
-                <p className="text-xs text-slate-500">Real-time NLP stream from feedback channels</p>
+                <p className="text-xs text-slate-500">Most recently dated reviews</p>
               </div>
               <button
                 onClick={() => onNavigate("feedback")}
@@ -404,7 +424,7 @@ export const OverviewView: React.FC<Props> = ({
             </div>
 
             <div className="space-y-2.5">
-              {feedbacks.slice(0, 5).map((f) => (
+              {recent.map((f) => (
                 <div
                   key={f.id}
                   onClick={() => onSelectFeedback(f)}
@@ -438,7 +458,7 @@ export const OverviewView: React.FC<Props> = ({
           </div>
 
           <div className="pt-4 mt-2 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
-            <span>Showing latest 5 of {feedbacks.length} verified submissions</span>
+            <span>Showing latest {recent.length} of {feedbacks.length} reviews</span>
             <button
               onClick={() => onNavigate("analyze")}
               className="font-bold text-indigo-600 hover:text-indigo-800 flex items-center gap-1"

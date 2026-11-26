@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { FeedbackItem } from "../types";
-import { SENTIMENT_TRENDS, KEYWORDS_DATA, TOPICS_DATA } from "../data/demoData";
+import { TimeRange, RANGE_DAYS, inWindow, sentimentCounts, sentimentTrend, topicStats, keywordStats } from "../lib/stats";
 import {
   BarChart2,
   PieChart as PieChartIcon,
@@ -40,25 +40,27 @@ export const AnalyticsView: React.FC<Props> = ({
   onFilterByKeyword,
   onFilterByTopic,
 }) => {
-  const [timeRange, setTimeRange] = useState<"7 Days" | "30 Days" | "3 Months" | "1 Year">("30 Days");
+  const [timeRange, setTimeRange] = useState<TimeRange>("All Time");
   const [activeSubTab, setActiveSubTab] = useState<"sentiment" | "topics" | "keywords">("sentiment");
 
-  const trends = SENTIMENT_TRENDS[timeRange];
-
+  // All charts are calculated from the user's feedback in the selected time range.
+  const scoped = inWindow(feedbacks, RANGE_DAYS[timeRange]);
+  const c = sentimentCounts(scoped);
+  const trends = sentimentTrend(feedbacks, timeRange);
   const donutData = [
-    { name: "Positive", value: 63, color: "#10b981" },
-    { name: "Neutral", value: 20, color: "#fbbf24" },
-    { name: "Negative", value: 17, color: "#f43f5e" },
-  ];
-
-  // Topic sentiment comparison data
-  const topicSentimentData = [
-    { name: "Product Quality", positive: 78, negative: 12, neutral: 10 },
-    { name: "Delivery", positive: 54, negative: 32, neutral: 14 },
-    { name: "Support", positive: 42, negative: 46, neutral: 12 },
-    { name: "Pricing", positive: 48, negative: 38, neutral: 14 },
-    { name: "User Exp.", positive: 70, negative: 15, neutral: 15 },
-  ];
+    { name: "Positive", value: c.positive, color: "#10b981" },
+    { name: "Neutral", value: c.neutral, color: "#fbbf24" },
+    { name: "Negative", value: c.negative, color: "#f43f5e" },
+  ].filter((d) => d.value > 0);
+  const topics = topicStats(scoped);
+  const topicSentimentData = topics.slice(0, 6).map((t) => ({
+    name: t.name.length > 14 ? t.name.slice(0, 13) + "." : t.name,
+    positive: t.positivePct,
+    neutral: t.neutralPct,
+    negative: t.negativePct,
+  }));
+  const keywords = keywordStats(scoped, 10);
+  const empty = scoped.length === 0;
 
   return (
     <div className="space-y-6">
@@ -69,13 +71,13 @@ export const AnalyticsView: React.FC<Props> = ({
             Customer Analytics & NLP Insights
           </h1>
           <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-            Deep dive into sentiment dynamics, topic prevalence, and keyword frequency vectors.
+            Sentiment, topics and keywords calculated from {scoped.length} review{scoped.length === 1 ? "" : "s"} in this period.
           </p>
         </div>
 
         {/* Time horizon pill */}
         <div className="flex items-center gap-1 p-1 bg-white border border-slate-200 rounded-xl shadow-xs self-start sm:self-auto">
-          {(["7 Days", "30 Days", "3 Months", "1 Year"] as const).map((range) => (
+          {(["7 Days", "30 Days", "3 Months", "1 Year", "All Time"] as const).map((range) => (
             <button
               key={range}
               onClick={() => setTimeRange(range)}
@@ -90,6 +92,12 @@ export const AnalyticsView: React.FC<Props> = ({
           ))}
         </div>
       </div>
+
+      {empty && (
+        <div className="p-6 bg-white rounded-2xl border border-dashed border-slate-300 text-center text-xs text-slate-500">
+          No reviews in this time range. Choose a longer range or analyse some feedback first.
+        </div>
+      )}
 
       {/* Sub tabs */}
       <div className="flex items-center gap-2 border-b border-slate-200">
@@ -155,7 +163,7 @@ export const AnalyticsView: React.FC<Props> = ({
                         ))}
                       </Pie>
                       <Tooltip
-                        formatter={(val) => [`${val}%`, "Proportion"]}
+                        formatter={(val) => [`${val} reviews`, "Count"]}
                         contentStyle={{
                           backgroundColor: "#ffffff",
                           borderRadius: "12px",
@@ -166,7 +174,7 @@ export const AnalyticsView: React.FC<Props> = ({
                     </PieChart>
                   </ResponsiveContainer>
                   <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-                    <span className="text-2xl font-black text-slate-900">84%</span>
+                    <span className="text-2xl font-black text-slate-900">{Math.round((c.positivePct + c.neutralPct) * 10) / 10}%</span>
                     <span className="text-[10px] font-bold text-slate-400 uppercase">Pos+Neu</span>
                   </div>
                 </div>
@@ -175,15 +183,15 @@ export const AnalyticsView: React.FC<Props> = ({
               <div className="pt-3 border-t border-slate-100 grid grid-cols-3 gap-2 text-center">
                 <div className="p-2 bg-emerald-50 rounded-xl">
                   <div className="text-[10px] font-bold text-emerald-700">Positive</div>
-                  <div className="text-base font-extrabold text-emerald-900">63%</div>
+                  <div className="text-base font-extrabold text-emerald-900">{c.positivePct}%</div>
                 </div>
                 <div className="p-2 bg-amber-50 rounded-xl">
                   <div className="text-[10px] font-bold text-amber-700">Neutral</div>
-                  <div className="text-base font-extrabold text-amber-900">20%</div>
+                  <div className="text-base font-extrabold text-amber-900">{c.neutralPct}%</div>
                 </div>
                 <div className="p-2 bg-rose-50 rounded-xl">
                   <div className="text-[10px] font-bold text-rose-700">Negative</div>
-                  <div className="text-base font-extrabold text-rose-900">17%</div>
+                  <div className="text-base font-extrabold text-rose-900">{c.negativePct}%</div>
                 </div>
               </div>
             </div>
@@ -193,7 +201,7 @@ export const AnalyticsView: React.FC<Props> = ({
               <div className="flex items-center justify-between mb-4">
                 <div>
                   <h3 className="text-sm font-bold text-slate-900">Sentiment Trajectory ({timeRange})</h3>
-                  <p className="text-xs text-slate-500">Longitudinal sentiment shift comparison</p>
+                  <p className="text-xs text-slate-500">Share of each sentiment per period; gaps mean no reviews</p>
                 </div>
                 <div className="flex items-center gap-3 text-xs font-semibold">
                   <span className="text-emerald-600 flex items-center gap-1">● Positive</span>
@@ -216,9 +224,9 @@ export const AnalyticsView: React.FC<Props> = ({
                         fontSize: "12px",
                       }}
                     />
-                    <Line type="monotone" dataKey="positive" stroke="#10b981" strokeWidth={3} dot={{ r: 4 }} name="Positive %" />
-                    <Line type="monotone" dataKey="neutral" stroke="#fbbf24" strokeWidth={2.5} dot={{ r: 3 }} name="Neutral %" />
-                    <Line type="monotone" dataKey="negative" stroke="#f43f5e" strokeWidth={3} dot={{ r: 4 }} name="Negative %" />
+                    <Line connectNulls type="monotone" dataKey="positive" stroke="#10b981" strokeWidth={3} dot={{ r: 4 }} name="Positive %" />
+                    <Line connectNulls type="monotone" dataKey="neutral" stroke="#fbbf24" strokeWidth={2.5} dot={{ r: 3 }} name="Neutral %" />
+                    <Line connectNulls type="monotone" dataKey="negative" stroke="#f43f5e" strokeWidth={3} dot={{ r: 4 }} name="Negative %" />
                   </LineChart>
                 </ResponsiveContainer>
               </div>
@@ -234,10 +242,10 @@ export const AnalyticsView: React.FC<Props> = ({
             {/* Topic Share Bar Chart */}
             <div className="lg:col-span-6 p-5 bg-white rounded-2xl border border-slate-200 shadow-xs">
               <h3 className="text-sm font-bold text-slate-900 mb-1">Topic Distribution Volume</h3>
-              <p className="text-xs text-slate-500 mb-4">Percentage of total feedback pool by vertical</p>
+              <p className="text-xs text-slate-500 mb-4">Share of reviews that mention each topic (click to filter)</p>
 
               <div className="space-y-3.5">
-                {TOPICS_DATA.map((t, idx) => (
+                {topics.map((t, idx) => (
                   <div
                     key={idx}
                     onClick={() => onFilterByTopic(t.name)}
@@ -263,7 +271,7 @@ export const AnalyticsView: React.FC<Props> = ({
             {/* Topic Sentiment Matrix */}
             <div className="lg:col-span-6 p-5 bg-white rounded-2xl border border-slate-200 shadow-xs">
               <h3 className="text-sm font-bold text-slate-900 mb-1">Sentiment By Vertical (%)</h3>
-              <p className="text-xs text-slate-500 mb-4">Positive vs Negative breakdown per operational department</p>
+              <p className="text-xs text-slate-500 mb-4">Positive, neutral and negative share within each topic</p>
 
               <div className="h-72 w-full">
                 <ResponsiveContainer width="100%" height="100%">
@@ -303,7 +311,7 @@ export const AnalyticsView: React.FC<Props> = ({
               <div className="h-72 w-full">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart
-                    data={KEYWORDS_DATA}
+                    data={keywords}
                     layout="vertical"
                     margin={{ top: 0, right: 20, left: 20, bottom: 0 }}
                   >
@@ -329,10 +337,10 @@ export const AnalyticsView: React.FC<Props> = ({
             <div className="lg:col-span-5 p-5 bg-white rounded-2xl border border-slate-200 shadow-xs flex flex-col justify-between">
               <div>
                 <h3 className="text-sm font-bold text-slate-900 mb-1">Keyword Sentiment Valence</h3>
-                <p className="text-xs text-slate-500 mb-4">Semantic association with customer sentiment</p>
+                <p className="text-xs text-slate-500 mb-4">The sentiment each keyword appears with most often</p>
 
                 <div className="grid grid-cols-2 gap-2.5">
-                  {KEYWORDS_DATA.map((kw, i) => (
+                  {keywords.map((kw, i) => (
                     <button
                       key={i}
                       onClick={() => onFilterByKeyword(kw.keyword)}
@@ -364,7 +372,7 @@ export const AnalyticsView: React.FC<Props> = ({
               </div>
 
               <div className="pt-4 mt-2 border-t border-slate-100 text-xs text-slate-400 italic">
-                NLP lemmatization and TF-IDF term weights dynamically updated.
+                Counts are the number of reviews that contain each keyword.
               </div>
             </div>
           </div>

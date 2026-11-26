@@ -1,21 +1,29 @@
-import React from "react";
-import { FeedbackItem } from "../types";
-import { X, CheckCircle2, AlertCircle, HelpCircle, Tag, Sparkles, ArrowRight, Star, Calendar, User } from "lucide-react";
+import React, { useState } from "react";
+import { FeedbackItem, UserPreferences } from "../types";
+import { statusOf, SOURCE_LABEL } from "../lib/stats";
+import { X, CheckCircle2, AlertCircle, HelpCircle, Tag, Sparkles, ArrowRight, Star, Calendar, Trash2 } from "lucide-react";
 
 interface Props {
   feedback: FeedbackItem | null;
   allFeedbacks: FeedbackItem[];
+  preferences: UserPreferences;
   onClose: () => void;
   onSelectFeedback: (item: FeedbackItem) => void;
+  onDelete: (id: string) => Promise<void>;
 }
 
 export const FeedbackDetailModal: React.FC<Props> = ({
   feedback,
   allFeedbacks,
+  preferences,
   onClose,
   onSelectFeedback,
+  onDelete,
 }) => {
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   if (!feedback) return null;
+  const isLocal = feedback.source === "local-model";
 
   // Find related feedback sharing same topics or sentiment
   const related = allFeedbacks
@@ -67,8 +75,12 @@ export const FeedbackDetailModal: React.FC<Props> = ({
                   <Calendar className="w-3 h-3" />
                   {feedback.createdAt}
                 </span>
-                <span>•</span>
-                <span className="text-slate-600 font-medium">{feedback.customerEmail || "customer@verified.io"}</span>
+                {feedback.customerEmail && (
+                  <>
+                    <span>•</span>
+                    <span className="text-slate-600 font-medium">{feedback.customerEmail}</span>
+                  </>
+                )}
               </div>
             </div>
           </div>
@@ -114,21 +126,24 @@ export const FeedbackDetailModal: React.FC<Props> = ({
           </div>
 
           <div className="p-4 rounded-xl border border-slate-100 bg-white shadow-xs">
-            <span className="text-xs text-slate-400 font-medium">Status & Rating</span>
+            <span className="text-xs text-slate-400 font-medium">Status, Rating & Engine</span>
             <div className="mt-2 flex items-center justify-between">
               <span className="inline-flex items-center px-2.5 py-1 rounded-md text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-100">
-                {feedback.status}
+                {statusOf(feedback, preferences)}
               </span>
-              <div className="flex items-center gap-1 text-amber-500">
-                {[...Array(5)].map((_, i) => (
-                  <Star
-                    key={i}
-                    className={`w-4 h-4 ${
-                      i < (feedback.rating || 4) ? "fill-amber-400 text-amber-400" : "text-slate-200"
-                    }`}
-                  />
-                ))}
-              </div>
+              {feedback.rating ? (
+                <div className="flex items-center gap-1 text-amber-500" title={`${feedback.rating} of 5 stars`}>
+                  {[...Array(5)].map((_, i) => (
+                    <Star key={i} className={`w-4 h-4 ${i < feedback.rating! ? "fill-amber-400 text-amber-400" : "text-slate-200"}`} />
+                  ))}
+                </div>
+              ) : (
+                <span className="text-[11px] text-slate-400">No star rating given</span>
+              )}
+            </div>
+            <div className="mt-2 text-[11px] text-slate-500">
+              Analysed by: <span className="font-semibold text-slate-700">{SOURCE_LABEL[feedback.source || "unknown"]}</span>
+              {feedback.modelName ? ` (${feedback.modelName})` : ""}
             </div>
           </div>
         </div>
@@ -169,7 +184,7 @@ export const FeedbackDetailModal: React.FC<Props> = ({
         <div className="mt-6 p-4 rounded-xl bg-gradient-to-br from-indigo-50/70 to-purple-50/40 border border-indigo-100/80">
           <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-indigo-900">
             <Sparkles className="w-4 h-4 text-indigo-600" />
-            AI Explanation & Summary
+            {isLocal ? "Key sentence (extracted from the review)" : "Summary"}
           </div>
           <p className="mt-2 text-sm text-slate-700 leading-relaxed font-normal">
             {feedback.summary}
@@ -177,7 +192,7 @@ export const FeedbackDetailModal: React.FC<Props> = ({
 
           {feedback.actionRecommendation && (
             <div className="mt-3 pt-3 border-t border-indigo-100/60">
-              <span className="text-xs font-bold text-indigo-950">Recommended Action:</span>
+              <span className="text-xs font-bold text-indigo-950">{isLocal ? "Suggested action (rule-based):" : "Suggested action:"}</span>
               <p className="text-xs text-slate-600 mt-1">
                 {feedback.actionRecommendation}
               </p>
@@ -210,7 +225,33 @@ export const FeedbackDetailModal: React.FC<Props> = ({
           </div>
         )}
 
-        <div className="mt-8 flex justify-end">
+        {deleteError && <p className="mt-4 text-xs text-rose-600 font-semibold">{deleteError}</p>}
+        <div className="mt-8 flex items-center justify-between gap-3">
+          {confirmDelete ? (
+            <div className="flex items-center gap-2">
+              <span className="text-xs text-slate-600">Delete this review?</span>
+              <button
+                onClick={async () => {
+                  try {
+                    await onDelete(feedback.id);
+                    setConfirmDelete(false);
+                  } catch (e: any) {
+                    setDeleteError(e.message);
+                  }
+                }}
+                className="px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold"
+              >
+                Delete
+              </button>
+              <button onClick={() => setConfirmDelete(false)} className="px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700">
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <button onClick={() => setConfirmDelete(true)} className="px-3 py-2 rounded-xl text-rose-600 hover:bg-rose-50 text-xs font-bold flex items-center gap-1.5">
+              <Trash2 className="w-3.5 h-3.5" /> Delete review
+            </button>
+          )}
           <button
             onClick={onClose}
             className="px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold shadow-sm transition-colors"

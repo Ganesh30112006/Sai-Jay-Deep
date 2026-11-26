@@ -1,0 +1,11 @@
+node_modules
+dist
+data
+.cache
+.git
+.github
+.env
+.env.*
+!.env.example
+*.log
+coverage

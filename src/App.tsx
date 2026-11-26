@@ -1,291 +1,280 @@
-import React, { useState, useEffect, useCallback } from "react";
-import { FeedbackItem, InsightItem, UserProfile } from "./types";
-import { INITIAL_FEEDBACKS, INITIAL_INSIGHTS } from "./data/demoData";
+import React, { useState, useEffect, useCallback, useRef, Suspense, lazy } from "react";
+import { FeedbackItem, UserProfile, UserPreferences, DEFAULT_PREFERENCES, EngineStatus, InsightsResponse } from "./types";
 import { Header } from "./components/Header";
 import { Sidebar } from "./components/Sidebar";
 import { LandingPage } from "./components/LandingPage";
 import { AuthPage } from "./components/AuthPage";
-import { AuthModal } from "./components/AuthModal";
 import { FeedbackDetailModal } from "./components/FeedbackDetailModal";
-import { OverviewView } from "./components/OverviewView";
-import { AnalyzeFeedbackView } from "./components/AnalyzeFeedbackView";
-import { FeedbackTableView } from "./components/FeedbackTableView";
-import { AnalyticsView } from "./components/AnalyticsView";
-import { AiInsightsView } from "./components/AiInsightsView";
-import { ReportsView } from "./components/ReportsView";
-import { SettingsView } from "./components/SettingsView";
-import { getSession, clearSession, setSession } from "./services/auth";
-import { CheckCircle2, X } from "lucide-react";
+import { restoreSession, logout as apiLogout, updatePreferences, type SessionInfo } from "./services/auth";
+import { feedbackApi, fetchAiInsights, fetchEngineStatus, setUnauthorizedHandler } from "./services/api";
+import { CheckCircle2, X, RefreshCw } from "lucide-react";
+
+// Dashboard views are loaded on demand so the landing and login pages stay small.
+const OverviewView = lazy(() => import("./components/OverviewView").then((m) => ({ default: m.OverviewView })));
+const AnalyzeFeedbackView = lazy(() => import("./components/AnalyzeFeedbackView").then((m) => ({ default: m.AnalyzeFeedbackView })));
+const FeedbackTableView = lazy(() => import("./components/FeedbackTableView").then((m) => ({ default: m.FeedbackTableView })));
+const AnalyticsView = lazy(() => import("./components/AnalyticsView").then((m) => ({ default: m.AnalyticsView })));
+const AiInsightsView = lazy(() => import("./components/AiInsightsView").then((m) => ({ default: m.AiInsightsView })));
+const ReportsView = lazy(() => import("./components/ReportsView").then((m) => ({ default: m.ReportsView })));
+const SettingsView = lazy(() => import("./components/SettingsView").then((m) => ({ default: m.SettingsView })));
+
+const VIEWS = ["overview", "analyze", "feedback", "analytics", "insights", "reports", "settings"];
 
 export default function App() {
-  // Session / Authentication State
-  const [session, setSessionState] = useState<{ token: string | null; user: UserProfile | null }>(() => {
-    const s = getSession();
-    return s ? s : { token: null, user: null };
-  });
+  const [booting, setBooting] = useState(true);
+  const [user, setUser] = useState<UserProfile | null>(null);
+  const [preferences, setPreferences] = useState<UserPreferences>(DEFAULT_PREFERENCES);
+  const isAuthenticated = !!user;
 
-  const isAuthenticated = Boolean(session.token && session.user);
-
-  // Screen Navigation State: "landing" | "auth" | "app"
   const [currentScreen, setCurrentScreen] = useState<"landing" | "auth" | "app">("landing");
   const [authMode, setAuthMode] = useState<"login" | "signup">("login");
-  const [authNotice, setAuthNotice] = useState<{
-    type: "success" | "warning" | "error";
-    message: string;
-  } | null>(null);
-
-  // Active view inside the protected app
+  const [authNotice, setAuthNotice] = useState<{ type: "success" | "warning" | "error"; message: string } | null>(null);
   const [activeView, setActiveView] = useState<string>("overview");
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
-
-  // Login Success Toast
   const [loginSuccessToast, setLoginSuccessToast] = useState<string | null>(null);
 
-  // Auth modal fallback
-  const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
-  const [modalInitialMode, setModalInitialMode] = useState<"login" | "signup">("login");
-
-  // Data State
-  const [feedbacks, setFeedbacks] = useState<FeedbackItem[]>(INITIAL_FEEDBACKS);
-  const [insights, setInsights] = useState<InsightItem[]>(INITIAL_INSIGHTS);
+  const [feedbacks, setFeedbacks] = useState<FeedbackItem[]>([]);
+  const [feedbackError, setFeedbackError] = useState<string | null>(null);
+  const [insights, setInsights] = useState<InsightsResponse | null>(null);
+  const [insightsLoading, setInsightsLoading] = useState(false);
+  const [engineStatus, setEngineStatus] = useState<EngineStatus | null>(null);
   const [selectedFeedbackForModal, setSelectedFeedbackForModal] = useState<FeedbackItem | null>(null);
-  const [tableSearchQuery, setTableSearchQuery] = useState("");
+  const [tableSearchQuery, setTableSearchQuery] = useState({ q: "", n: 0 });
 
-  // Guard protected navigation: if unauthenticated, redirect to Login Page with notice
-  const requireAuth = useCallback((targetAction?: () => void) => {
-    const current = getSession();
-    if (!current || !current.token || !current.user) {
-      setAuthNotice({
-        type: "warning",
-        message: "Please log in to continue.",
-      });
-      setAuthMode("login");
-      setCurrentScreen("auth");
-      window.history.pushState({ screen: "login" }, "", "#login");
+  const navigate = useCallback((view: string) => {
+    setActiveView(view);
+    window.history.pushState({ screen: view }, "", `#${view}`);
+  }, []);
+
+  const resetToLogin = useCallback((message = "Please log in to continue.") => {
+    setUser(null);
+    setFeedbacks([]);
+    setInsights(null);
+    setAuthNotice({ type: "warning", message });
+    setAuthMode("login");
+    setCurrentScreen("auth");
+    window.history.replaceState({ screen: "login" }, "", "#login");
+  }, []);
+
+  // Server says the token is no longer valid -> back to login.
+  useEffect(() => setUnauthorizedHandler(() => resetToLogin("Your session has expired. Please log in again.")), [resetToLogin]);
+
+  // Engine status (Gemini configured? local model loaded?). Poll while the model is still loading.
+  useEffect(() => {
+    let timer: number | undefined;
+    const poll = () =>
+      fetchEngineStatus()
+        .then((s) => {
+          setEngineStatus(s);
+          if (s.localModel.state === "loading" || s.localModel.state === "idle") timer = window.setTimeout(poll, 5000);
+        })
+        .catch(() => (timer = window.setTimeout(poll, 10000)));
+    poll();
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  const loadFeedback = useCallback(async () => {
+    try {
+      setFeedbackError(null);
+      setFeedbacks(await feedbackApi.list());
+    } catch (e: any) {
+      setFeedbackError(e.message);
+    }
+  }, []);
+
+  const startSession = useCallback(
+    (s: Pick<SessionInfo, "user" | "preferences">) => {
+      setUser(s.user);
+      setPreferences(s.preferences || DEFAULT_PREFERENCES);
+      loadFeedback();
+    },
+    [loadFeedback]
+  );
+
+  // On first load: validate any stored token with the server, then route by URL hash.
+  useEffect(() => {
+    (async () => {
+      const session = await restoreSession();
+      const hash = window.location.hash.toLowerCase().replace("#", "");
+      const view = hash === "dashboard" ? "overview" : hash;
+      if (session) {
+        startSession(session);
+        if (VIEWS.includes(view)) {
+          setCurrentScreen("app");
+          setActiveView(view);
+        }
+      } else if (hash === "login" || hash === "signup") {
+        setCurrentScreen("auth");
+        setAuthMode(hash);
+      } else if (VIEWS.includes(view)) {
+        resetToLogin();
+      }
+      setBooting(false);
+    })();
+  }, [startSession, resetToLogin]);
+
+  // Back/forward buttons: keep protected pages behind login.
+  useEffect(() => {
+    const onPop = () => {
+      const hash = window.location.hash.replace("#", "");
+      if (VIEWS.includes(hash)) {
+        if (!user) resetToLogin();
+        else {
+          setCurrentScreen("app");
+          setActiveView(hash);
+        }
+      } else if (hash === "login" || hash === "signup") {
+        setCurrentScreen("auth");
+        setAuthMode(hash);
+      } else setCurrentScreen("landing");
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, [user, resetToLogin]);
+
+  // Insights are computed on the server from the stored feedback. Refresh when the data changes.
+  const refreshInsights = useCallback(async () => {
+    setInsightsLoading(true);
+    try {
+      setInsights(await fetchAiInsights());
+    } catch (e: any) {
+      setInsights((prev) => prev ?? { insights: [], source: "rules", basedOn: -1 });
+      setFeedbackError(e.message);
+    } finally {
+      setInsightsLoading(false);
+    }
+  }, []);
+
+  const lastInsightsAttempt = useRef<number | null>(null);
+  useEffect(() => {
+    if (!user || currentScreen !== "app") return;
+    if (!["overview", "insights", "reports"].includes(activeView)) return;
+    if (insightsLoading) return;
+    if (insights && insights.basedOn === feedbacks.length) return;
+    if (lastInsightsAttempt.current === feedbacks.length && insights) return; // don't retry a failed request in a loop
+    lastInsightsAttempt.current = feedbacks.length;
+    refreshInsights();
+  }, [user, currentScreen, activeView, feedbacks.length, insights, insightsLoading, refreshInsights]);
+
+  const requireAuth = () => {
+    if (!user) {
+      resetToLogin();
       return false;
     }
-    if (targetAction) {
-      targetAction();
-    }
     return true;
-  }, []);
+  };
 
-  // Listen to browser Back/Forward buttons to protect routes
-  useEffect(() => {
-    const handlePopState = () => {
-      const current = getSession();
-      if (!current || !current.token || !current.user) {
-        // Prevent access to protected pages via browser Back button after logout
-        if (currentScreen === "app") {
-          setCurrentScreen("auth");
-          setAuthMode("login");
-          setAuthNotice({
-            type: "warning",
-            message: "Please log in to continue.",
-          });
-        }
-      }
-    };
-
-    window.addEventListener("popstate", handlePopState);
-    return () => window.removeEventListener("popstate", handlePopState);
-  }, [currentScreen]);
-
-  // Check URL hash on initial load
-  useEffect(() => {
-    const hash = window.location.hash.toLowerCase();
-    const protectedHashes = [
-      "#overview",
-      "#dashboard",
-      "#analyze",
-      "#feedback",
-      "#analytics",
-      "#insights",
-      "#reports",
-      "#settings",
-    ];
-
-    if (hash === "#login") {
-      setCurrentScreen("auth");
-      setAuthMode("login");
-    } else if (hash === "#signup") {
-      setCurrentScreen("auth");
-      setAuthMode("signup");
-    } else if (protectedHashes.includes(hash)) {
-      const current = getSession();
-      if (!current || !current.token || !current.user) {
-        setCurrentScreen("auth");
-        setAuthMode("login");
-        setAuthNotice({
-          type: "warning",
-          message: "Please log in to continue.",
-        });
-      } else {
-        setCurrentScreen("app");
-        const cleanView = hash.replace("#", "");
-        setActiveView(cleanView === "dashboard" ? "overview" : cleanView);
-      }
-    }
-  }, []);
-
-  // Handlers for Authentication
-  const handleOpenAuth = (mode: "login" | "signup" = "login", notice?: string) => {
+  const handleOpenAuth = (mode: "login" | "signup" = "login") => {
     setAuthMode(mode);
-    if (notice) {
-      setAuthNotice({ type: "warning", message: notice });
-    } else {
-      setAuthNotice(null);
-    }
+    setAuthNotice(null);
     setCurrentScreen("auth");
     window.history.pushState({ screen: mode }, "", `#${mode}`);
   };
 
-  const handleLoginSuccess = (loggedInUser: UserProfile, token: string) => {
-    setSessionState({ token, user: loggedInUser });
-    setSession(token, loggedInUser);
+  const handleLoginSuccess = (session: SessionInfo) => {
+    startSession(session);
     setAuthNotice(null);
     setCurrentScreen("app");
     setActiveView("overview");
     setLoginSuccessToast("Login successful. Welcome back!");
-    window.history.pushState({ screen: "dashboard" }, "", "#overview");
-
-    // Auto-dismiss toast after 6 seconds
-    setTimeout(() => {
-      setLoginSuccessToast(null);
-    }, 6000);
+    window.history.pushState({ screen: "overview" }, "", "#overview");
+    setTimeout(() => setLoginSuccessToast(null), 6000);
   };
 
-  // Logout destroys session, redirects to login, prevents back navigation
-  const handleLogout = () => {
-    clearSession();
-    setSessionState({ token: null, user: null });
+  const handleLogout = async () => {
+    await apiLogout();
     setLoginSuccessToast(null);
-    setAuthNotice({
-      type: "warning",
-      message: "Please log in to continue.",
-    });
-    setAuthMode("login");
-    setCurrentScreen("auth");
-
-    // Replace history entry to prevent back-button navigation to protected dashboard
-    window.history.replaceState({ screen: "login" }, "", "#login");
+    resetToLogin();
   };
 
-  // Protected actions from Landing Page
   const handleEnterDashboard = () => {
     if (requireAuth()) {
       setCurrentScreen("app");
-      setActiveView("overview");
-      window.history.pushState({ screen: "dashboard" }, "", "#overview");
+      navigate("overview");
     }
   };
 
   const handleQuickAnalyze = () => {
     if (requireAuth()) {
       setCurrentScreen("app");
-      setActiveView("analyze");
-      window.history.pushState({ screen: "analyze" }, "", "#analyze");
+      navigate("analyze");
     }
   };
 
-  const handleAddSingleFeedback = (newFeedback: FeedbackItem) => {
-    setFeedbacks((prev) => [newFeedback, ...prev]);
+  // Saving goes through the server so data survives a refresh.
+  const handleAddFeedbacks = async (items: FeedbackItem[]) => {
+    const saved = await feedbackApi.save(items);
+    setFeedbacks((prev) => [...saved, ...prev]);
+    return saved;
   };
 
-  const handleAddBatchFeedbacks = (batch: FeedbackItem[]) => {
-    setFeedbacks((prev) => [...batch, ...prev]);
+  const handleLoadSample = async () => {
+    try {
+      const sample = await feedbackApi.loadSample();
+      setFeedbacks((prev) => [...sample, ...prev]);
+    } catch (e: any) {
+      setFeedbackError(e.message);
+    }
   };
 
-  const handleQuickSearch = (query: string) => {
-    setTableSearchQuery(query);
-    setActiveView("feedback");
+  const handleDeleteFeedback = async (id: string) => {
+    await feedbackApi.remove(id);
+    setFeedbacks((prev) => prev.filter((f) => f.id !== id));
+    setSelectedFeedbackForModal(null);
   };
 
-  const handleFilterByKeyword = (keyword: string) => {
-    setTableSearchQuery(keyword);
-    setActiveView("feedback");
+  const handleClearAll = async () => {
+    await feedbackApi.clear();
+    setFeedbacks([]);
   };
 
-  const handleFilterByTopic = (topic: string) => {
-    setTableSearchQuery(topic);
-    setActiveView("feedback");
+  const handleUpdatePreferences = async (prefs: UserPreferences) => {
+    const r = await updatePreferences(prefs);
+    setPreferences(r.preferences);
+    setInsights(null); // thresholds affect the rule-based insights
   };
 
-  // Render view router inside protected dashboard
+  const searchFor = (q: string) => {
+    setTableSearchQuery((s) => ({ q, n: s.n + 1 }));
+    navigate("feedback");
+  };
+
   const renderActiveDashboardView = () => {
-    // Protected guard check
-    if (!session.token || !session.user) {
-      return (
-        <div className="p-8 text-center bg-white rounded-2xl border border-slate-200">
-          <p className="text-sm font-semibold text-slate-700">Please log in to continue.</p>
-        </div>
-      );
-    }
-
+    if (!user) return null;
     switch (activeView) {
-      case "overview":
-        return (
-          <OverviewView
-            feedbacks={feedbacks}
-            insights={insights}
-            onSelectFeedback={(item) => setSelectedFeedbackForModal(item)}
-            onNavigate={(view) => {
-              setActiveView(view);
-              window.history.pushState({ screen: view }, "", `#${view}`);
-            }}
-          />
-        );
       case "analyze":
         return (
           <AnalyzeFeedbackView
-            onAddFeedback={handleAddSingleFeedback}
-            onAddBatchFeedbacks={handleAddBatchFeedbacks}
-            onNavigateToFeedbackTable={() => {
-              setActiveView("feedback");
-              window.history.pushState({ screen: "feedback" }, "", "#feedback");
-            }}
+            engineStatus={engineStatus}
+            onSaveFeedbacks={handleAddFeedbacks}
+            onNavigateToFeedbackTable={() => navigate("feedback")}
           />
         );
       case "feedback":
         return (
           <FeedbackTableView
             feedbacks={feedbacks}
-            onSelectFeedback={(item) => setSelectedFeedbackForModal(item)}
-            initialSearchQuery={tableSearchQuery}
+            preferences={preferences}
+            onSelectFeedback={setSelectedFeedbackForModal}
+            searchQuery={tableSearchQuery}
           />
         );
       case "analytics":
-        return (
-          <AnalyticsView
-            feedbacks={feedbacks}
-            onFilterByKeyword={handleFilterByKeyword}
-            onFilterByTopic={handleFilterByTopic}
-          />
-        );
+        return <AnalyticsView feedbacks={feedbacks} onFilterByKeyword={searchFor} onFilterByTopic={searchFor} />;
       case "insights":
-        return (
-          <AiInsightsView
-            insights={insights}
-            onRefreshInsights={(newInsights) => setInsights(newInsights)}
-          />
-        );
+        return <AiInsightsView feedbacks={feedbacks} insights={insights} isLoading={insightsLoading} onRefresh={refreshInsights} />;
       case "reports":
-        return (
-          <ReportsView
-            feedbacks={feedbacks}
-            insights={insights}
-          />
-        );
+        return <ReportsView feedbacks={feedbacks} insights={insights} preferences={preferences} />;
       case "settings":
         return (
           <SettingsView
-            user={session.user}
-            onUpdateUser={(updated) => {
-              setSessionState((prev) => ({ ...prev, user: updated }));
-              if (session.token) {
-                setSession(session.token, updated);
-              }
-            }}
+            user={user}
+            preferences={preferences}
+            engineStatus={engineStatus}
+            feedbackCount={feedbacks.length}
+            onUpdateUser={setUser}
+            onUpdatePreferences={handleUpdatePreferences}
+            onClearData={handleClearAll}
             onLogout={handleLogout}
           />
         );
@@ -294,29 +283,31 @@ export default function App() {
           <OverviewView
             feedbacks={feedbacks}
             insights={insights}
-            onSelectFeedback={(item) => setSelectedFeedbackForModal(item)}
-            onNavigate={(view) => {
-              setActiveView(view);
-              window.history.pushState({ screen: view }, "", `#${view}`);
-            }}
+            onSelectFeedback={setSelectedFeedbackForModal}
+            onNavigate={navigate}
+            onLoadSample={handleLoadSample}
           />
         );
     }
   };
 
+  if (booting) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 text-slate-500 text-sm gap-2">
+        <RefreshCw className="w-4 h-4 animate-spin" /> Loading...
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 font-sans antialiased selection:bg-indigo-500 selection:text-white">
       {currentScreen === "landing" ? (
-        <LandingPage
-          isAuthenticated={isAuthenticated}
-          onOpenAuth={handleOpenAuth}
-          onEnterDashboard={handleEnterDashboard}
-          onQuickAnalyze={handleQuickAnalyze}
-        />
+        <LandingPage isAuthenticated={isAuthenticated} onOpenAuth={handleOpenAuth} onEnterDashboard={handleEnterDashboard} onQuickAnalyze={handleQuickAnalyze} />
       ) : currentScreen === "auth" ? (
         <AuthPage
           initialMode={authMode}
           initialNotice={authNotice}
+          demo={engineStatus?.demo}
           onLoginSuccess={handleLoginSuccess}
           onGoToLanding={() => {
             setCurrentScreen("landing");
@@ -326,14 +317,12 @@ export default function App() {
         />
       ) : (
         <div className="min-h-screen flex flex-col">
-          {/* Topbar */}
           <Header
-            user={session.user}
-            activeView={activeView}
-            onNavigate={(view) => {
-              setActiveView(view);
-              window.history.pushState({ screen: view }, "", `#${view}`);
-            }}
+            user={user}
+            feedbacks={feedbacks}
+            preferences={preferences}
+            engineStatus={engineStatus}
+            onNavigate={navigate}
             onOpenAuth={() => handleOpenAuth("login")}
             onLogout={handleLogout}
             onGoToLanding={() => {
@@ -342,73 +331,72 @@ export default function App() {
             }}
             onToggleSidebar={() => setIsSidebarOpen(!isSidebarOpen)}
             isSidebarOpen={isSidebarOpen}
-            onQuickSearch={handleQuickSearch}
+            onQuickSearch={searchFor}
+            onSelectFeedback={setSelectedFeedbackForModal}
           />
 
-          {/* Body with Sidebar and Main Content */}
           <div className="flex-1 flex">
             <Sidebar
               activeView={activeView}
               onNavigate={(view) => {
-                setActiveView(view);
+                navigate(view);
                 setIsSidebarOpen(false);
-                window.history.pushState({ screen: view }, "", `#${view}`);
               }}
               isOpen={isSidebarOpen}
               onClose={() => setIsSidebarOpen(false)}
               feedbackCount={feedbacks.length}
+              insightsCount={insights?.insights.length ?? 0}
               onLogout={handleLogout}
             />
 
-            {/* Main Content Area */}
             <main className="flex-1 lg:pl-64 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
-              {/* Login Success Notification */}
               {loginSuccessToast && (
                 <div
                   id="login-success-toast"
-                  className="mb-6 p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-800 text-xs font-semibold flex items-center justify-between shadow-xs animate-in fade-in slide-in-from-top-2 duration-300"
+                  className="mb-6 p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-800 text-xs font-semibold flex items-center justify-between shadow-xs"
                 >
                   <div className="flex items-center gap-2.5">
                     <div className="w-6 h-6 rounded-lg bg-emerald-500 text-white flex items-center justify-center shrink-0 shadow-xs">
                       <CheckCircle2 className="w-3.5 h-3.5" />
                     </div>
-                    <div>
-                      <span className="font-bold">Login successful. Welcome back!</span>
-                      <span className="hidden sm:inline text-emerald-700 ml-1.5 font-normal">
-                        Your session is authenticated. You have full access to analysis and reporting tools.
-                      </span>
-                    </div>
+                    <span className="font-bold">{loginSuccessToast}</span>
                   </div>
-                  <button
-                    onClick={() => setLoginSuccessToast(null)}
-                    className="p-1 text-emerald-700 hover:text-emerald-900 rounded-md hover:bg-emerald-500/10 transition-colors"
-                    aria-label="Dismiss message"
-                  >
+                  <button onClick={() => setLoginSuccessToast(null)} className="p-1 text-emerald-700 hover:text-emerald-900 rounded-md" aria-label="Dismiss message">
                     <X className="w-4 h-4" />
                   </button>
                 </div>
               )}
 
-              {renderActiveDashboardView()}
+              {feedbackError && (
+                <div className="mb-6 p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center justify-between">
+                  <span>{feedbackError}</span>
+                  <button onClick={() => setFeedbackError(null)} aria-label="Dismiss error">
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+
+              <Suspense
+                fallback={
+                  <div className="p-12 text-center text-slate-400 text-sm flex items-center justify-center gap-2">
+                    <RefreshCw className="w-4 h-4 animate-spin" /> Loading...
+                  </div>
+                }
+              >
+                {renderActiveDashboardView()}
+              </Suspense>
             </main>
           </div>
         </div>
       )}
 
-      {/* Auth Modal (Optional quick access) */}
-      <AuthModal
-        isOpen={isAuthModalOpen}
-        initialMode={modalInitialMode}
-        onClose={() => setIsAuthModalOpen(false)}
-        onSuccess={handleLoginSuccess}
-      />
-
-      {/* Feedback Detail Modal */}
       <FeedbackDetailModal
         feedback={selectedFeedbackForModal}
         allFeedbacks={feedbacks}
+        preferences={preferences}
         onClose={() => setSelectedFeedbackForModal(null)}
-        onSelectFeedback={(item) => setSelectedFeedbackForModal(item)}
+        onSelectFeedback={setSelectedFeedbackForModal}
+        onDelete={handleDeleteFeedback}
       />
     </div>
   );

@@ -1,6 +1,8 @@
 import React, { useState, useRef } from "react";
-import { FeedbackItem, AnalysisResponse } from "../types";
-import { analyzeSingleFeedback, analyzeBatchFeedbacks, parseCSVText } from "../services/api";
+import { FeedbackItem, AnalysisResponse, EngineStatus } from "../types";
+import { analyzeSingleFeedback, analyzeBatchFeedbacks, parseFeedbackCSV } from "../services/api";
+import type { ParsedFeedbackRow } from "../lib/csv";
+import { todayISO, SOURCE_LABEL, llmLabel } from "../lib/stats";
 import {
   Zap,
   Upload,
@@ -21,33 +23,34 @@ import {
 } from "lucide-react";
 
 interface Props {
-  onAddFeedback: (feedback: FeedbackItem) => void;
-  onAddBatchFeedbacks: (feedbacks: FeedbackItem[]) => void;
+  engineStatus: EngineStatus | null;
+  onSaveFeedbacks: (feedbacks: FeedbackItem[]) => Promise<FeedbackItem[]>;
   onNavigateToFeedbackTable: () => void;
 }
 
-export const AnalyzeFeedbackView: React.FC<Props> = ({
-  onAddFeedback,
-  onAddBatchFeedbacks,
-  onNavigateToFeedbackTable,
-}) => {
+const MAX_ROWS = 500;
+
+export const AnalyzeFeedbackView: React.FC<Props> = ({ engineStatus, onSaveFeedbacks, onNavigateToFeedbackTable }) => {
+  const engineName = (engineStatus?.llm.available && llmLabel(engineStatus.llm)) || "the local AI model";
   const [activeTab, setActiveTab] = useState<"single" | "bulk">("single");
 
   // Single feedback state
   const [feedbackText, setFeedbackText] = useState("");
   const [customerName, setCustomerName] = useState("");
   const [isAnalyzingSingle, setIsAnalyzingSingle] = useState(false);
-  const [singleAnalysisStep, setSingleAnalysisStep] = useState(0);
+  const [isSaving, setIsSaving] = useState(false);
   const [singleResult, setSingleResult] = useState<AnalysisResponse | null>(null);
   const [singleSaved, setSingleSaved] = useState(false);
   const [singleError, setSingleError] = useState<string | null>(null);
 
   // Bulk feedback state
   const [csvFile, setCsvFile] = useState<File | null>(null);
-  const [csvParsedCount, setCsvParsedCount] = useState<number>(0);
-  const [bulkProcessingStep, setBulkProcessingStep] = useState<"idle" | "upload" | "processing" | "analyzing" | "complete">("idle");
-  const [bulkProgress, setBulkProgress] = useState(0);
+  const [csvRows, setCsvRows] = useState<ParsedFeedbackRow[]>([]);
+  const csvParsedCount = csvRows.length;
+  const [bulkProcessingStep, setBulkProcessingStep] = useState<"idle" | "analyzing" | "complete">("idle");
   const [bulkResults, setBulkResults] = useState<FeedbackItem[]>([]);
+  const [bulkSources, setBulkSources] = useState<Record<string, number>>({});
+  const [bulkImported, setBulkImported] = useState(false);
   const [bulkError, setBulkError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -75,14 +78,6 @@ export const AnalyzeFeedbackView: React.FC<Props> = ({
     },
   ];
 
-  const analysisSteps = [
-    "Analyzing feedback text...",
-    "Understanding sentiment & tone...",
-    "Extracting critical keywords...",
-    "Detecting domain topics...",
-    "Generating actionable insights...",
-  ];
-
   const handleAnalyzeSingle = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!feedbackText.trim()) {
@@ -95,28 +90,20 @@ export const AnalyzeFeedbackView: React.FC<Props> = ({
     setSingleResult(null);
     setSingleSaved(false);
 
-    // Multi-step intelligent animation
-    for (let i = 0; i < analysisSteps.length; i++) {
-      setSingleAnalysisStep(i);
-      await new Promise((r) => setTimeout(r, 260));
-    }
-
     try {
-      const result = await analyzeSingleFeedback(feedbackText.trim(), customerName.trim() || "Verified Customer");
-      setSingleResult(result);
+      setSingleResult(await analyzeSingleFeedback(feedbackText.trim()));
     } catch (err: any) {
-      setSingleError("We couldn't analyze this feedback. Please try again.");
+      setSingleError(err?.message || "We couldn't analyse this feedback. Please try again.");
     } finally {
       setIsAnalyzingSingle(false);
     }
   };
 
-  const handleSaveToDatabase = () => {
+  const handleSaveToDatabase = async () => {
     if (!singleResult) return;
     const newItem: FeedbackItem = {
-      id: `fb-${Date.now()}`,
+      id: "new",
       customerName: customerName.trim() || "Anonymous Customer",
-      customerEmail: "user@feedback.io",
       feedbackText: feedbackText.trim(),
       sentiment: singleResult.sentiment,
       confidence: singleResult.confidence,
@@ -126,32 +113,44 @@ export const AnalyzeFeedbackView: React.FC<Props> = ({
       complaintDetected: singleResult.complaintDetected,
       complaintCategory: singleResult.complaintCategory,
       actionRecommendation: singleResult.actionRecommendation,
-      createdAt: new Date().toISOString().split("T")[0],
-      status: "Analyzed",
-      rating: singleResult.sentiment === "Positive" ? 5 : singleResult.sentiment === "Negative" ? 1 : 3,
+      createdAt: todayISO(),
+      status: singleResult.complaintDetected ? "Flagged" : "Analyzed",
+      source: singleResult.source,
+      modelName: singleResult.modelName,
     };
-
-    onAddFeedback(newItem);
-    setSingleSaved(true);
+    setIsSaving(true);
+    try {
+      await onSaveFeedbacks([newItem]);
+      setSingleSaved(true);
+    } catch (err: any) {
+      setSingleError(err?.message || "Could not save. Please try again.");
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   // Bulk CSV handling
   const handleFileChange = (file: File) => {
-    if (!file.name.endsWith(".csv") && file.type !== "text/csv") {
-      setBulkError("Please upload a valid CSV file (.csv format required).");
+    if (!file.name.toLowerCase().endsWith(".csv") && file.type !== "text/csv") {
+      setBulkError("Please upload a CSV file (.csv).");
       return;
     }
     setBulkError(null);
     setCsvFile(file);
+    setCsvRows([]);
+    setBulkResults([]);
+    setBulkImported(false);
+    setBulkProcessingStep("idle");
 
     const reader = new FileReader();
     reader.onload = (e) => {
-      const content = e.target?.result as string;
-      const parsed = parseCSVText(content);
+      const parsed = parseFeedbackCSV(e.target?.result as string);
       if (parsed.length === 0) {
-        setBulkError("No valid rows detected. Please ensure CSV contains customer and feedback columns.");
+        setBulkError("No feedback rows were found. The file needs a column of feedback text (for example a \"Feedback\" or \"Review\" column).");
+      } else if (parsed.length > MAX_ROWS) {
+        setBulkError(`This file has ${parsed.length} rows. Please upload at most ${MAX_ROWS} rows at a time.`);
       } else {
-        setCsvParsedCount(parsed.length);
+        setCsvRows(parsed);
       }
     };
     reader.readAsText(file);
@@ -165,36 +164,18 @@ export const AnalyzeFeedbackView: React.FC<Props> = ({
   };
 
   const handleStartBulkAnalysis = async () => {
-    if (!csvFile) return;
-
+    if (csvRows.length === 0) return;
     setBulkError(null);
-    setBulkProcessingStep("upload");
-    setBulkProgress(15);
-
-    const reader = new FileReader();
-    reader.onload = async (e) => {
-      try {
-        const text = e.target?.result as string;
-        const parsedRows = parseCSVText(text);
-
-        setBulkProcessingStep("processing");
-        setBulkProgress(40);
-        await new Promise((r) => setTimeout(r, 400));
-
-        setBulkProcessingStep("analyzing");
-        setBulkProgress(75);
-
-        const analyzedFeedbacks = await analyzeBatchFeedbacks(parsedRows);
-
-        setBulkProgress(100);
-        setBulkProcessingStep("complete");
-        setBulkResults(analyzedFeedbacks);
-      } catch (err) {
-        setBulkError("Error processing bulk CSV. Please verify formatting.");
-        setBulkProcessingStep("idle");
-      }
-    };
-    reader.readAsText(csvFile);
+    setBulkProcessingStep("analyzing");
+    try {
+      const r = await analyzeBatchFeedbacks(csvRows);
+      setBulkResults(r.results);
+      setBulkSources(r.sources || {});
+      setBulkProcessingStep("complete");
+    } catch (err: any) {
+      setBulkError(err?.message || "The batch could not be analysed. Please try again.");
+      setBulkProcessingStep("idle");
+    }
   };
 
   const handleLoadDemoCSV = () => {
@@ -210,10 +191,14 @@ Marcus Vance,"I received the product two days late. Tracking updates were comple
     handleFileChange(file);
   };
 
-  const handleCommitBulkToDashboard = () => {
-    if (bulkResults.length > 0) {
-      onAddBatchFeedbacks(bulkResults);
+  const handleCommitBulkToDashboard = async () => {
+    if (bulkResults.length === 0 || bulkImported) return;
+    try {
+      await onSaveFeedbacks(bulkResults);
+      setBulkImported(true);
       onNavigateToFeedbackTable();
+    } catch (err: any) {
+      setBulkError(err?.message || "Could not save the results. Please try again.");
     }
   };
 
@@ -225,7 +210,7 @@ Marcus Vance,"I received the product two days late. Tracking updates were comple
           Analyze Feedback
         </h1>
         <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-          Process individual reviews or upload bulk datasets through the Gemini & NLP pipeline.
+          Analyse one review or a CSV file. Reviews are currently analysed by {engineName}.
         </p>
       </div>
 
@@ -340,7 +325,7 @@ Marcus Vance,"I received the product two days late. Tracking updates were comple
                 {isAnalyzingSingle ? (
                   <>
                     <RefreshCw className="w-4 h-4 animate-spin text-white" />
-                    <span>{analysisSteps[singleAnalysisStep]}</span>
+                    <span>Analysing...</span>
                   </>
                 ) : (
                   <>
@@ -360,18 +345,8 @@ Marcus Vance,"I received the product two days late. Tracking updates were comple
                   <Sparkles className="w-7 h-7" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900">
-                    {analysisSteps[singleAnalysisStep]}
-                  </h3>
-                  <p className="text-xs text-slate-400 mt-1">
-                    Extracting semantic layers and natural-language summary
-                  </p>
-                </div>
-                <div className="w-48 bg-slate-100 h-2 rounded-full overflow-hidden">
-                  <div
-                    className="bg-indigo-600 h-full rounded-full transition-all duration-300"
-                    style={{ width: `${((singleAnalysisStep + 1) / analysisSteps.length) * 100}%` }}
-                  />
+                  <h3 className="text-sm font-bold text-slate-900">Analysing with {engineName}...</h3>
+                  <p className="text-xs text-slate-400 mt-1">The first analysis after starting the server can take longer while the model loads.</p>
                 </div>
               </div>
             ) : singleResult ? (
@@ -381,7 +356,7 @@ Marcus Vance,"I received the product two days late. Tracking updates were comple
                     AI Analysis Result
                   </span>
                   <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-100">
-                    {singleResult.source || "NLP Model"}
+                    {SOURCE_LABEL[singleResult.source] || singleResult.source}
                   </span>
                 </div>
 
@@ -450,7 +425,7 @@ Marcus Vance,"I received the product two days late. Tracking updates were comple
                 <div className="p-3.5 bg-gradient-to-br from-indigo-50/70 to-purple-50/40 rounded-xl border border-indigo-100">
                   <div className="text-xs font-bold text-indigo-900 flex items-center gap-1.5">
                     <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
-                    AI Summary
+                    {singleResult.source === "local-model" ? "Key sentence (extracted from the review)" : "Summary"}
                   </div>
                   <p className="text-xs text-slate-700 mt-1.5 leading-relaxed italic">
                     "{singleResult.summary}"
@@ -458,7 +433,7 @@ Marcus Vance,"I received the product two days late. Tracking updates were comple
 
                   {singleResult.actionRecommendation && (
                     <div className="mt-2.5 pt-2 border-t border-indigo-100/70 text-xs">
-                      <span className="font-bold text-indigo-950">Recommended Action: </span>
+                      <span className="font-bold text-indigo-950">{singleResult.source === "local-model" ? "Suggested action (rule-based): " : "Suggested action: "}</span>
                       <span className="text-slate-600">{singleResult.actionRecommendation}</span>
                     </div>
                   )}
@@ -469,7 +444,7 @@ Marcus Vance,"I received the product two days late. Tracking updates were comple
                   <button
                     id="save-to-database-btn"
                     onClick={handleSaveToDatabase}
-                    disabled={singleSaved}
+                    disabled={singleSaved || isSaving}
                     className={`w-full py-2.5 px-4 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 ${
                       singleSaved
                         ? "bg-emerald-600 text-white cursor-default"
@@ -484,7 +459,7 @@ Marcus Vance,"I received the product two days late. Tracking updates were comple
                     ) : (
                       <>
                         <Database className="w-4 h-4" />
-                        Save to Feedback Database
+                        {isSaving ? "Saving..." : "Save to Feedback Database"}
                       </>
                     )}
                   </button>
@@ -498,7 +473,7 @@ Marcus Vance,"I received the product two days late. Tracking updates were comple
                 <div>
                   <h3 className="text-sm font-bold text-slate-700">Awaiting Feedback Input</h3>
                   <p className="text-xs text-slate-400 mt-1 max-w-xs mx-auto">
-                    Type or paste review text on the left and click "Analyze with AI" to generate real-time NLP telemetry.
+                    Type or paste a review on the left and click "Analyze with AI".
                   </p>
                 </div>
               </div>
@@ -517,10 +492,10 @@ Marcus Vance,"I received the product two days late. Tracking updates were comple
             </span>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
               {[
-                { label: "Upload CSV", status: csvFile ? "done" : "current", icon: Upload },
-                { label: "Processing", status: bulkProgress >= 40 ? "done" : bulkProgress > 0 ? "current" : "pending", icon: RefreshCw },
-                { label: "AI Analysis", status: bulkProgress >= 75 ? "done" : "pending", icon: Sparkles },
-                { label: "Results & Ingestion", status: bulkProcessingStep === "complete" ? "done" : "pending", icon: Database },
+                { label: "Upload CSV", status: csvParsedCount > 0 ? "done" : "current", icon: Upload },
+                { label: "Read rows", status: csvParsedCount > 0 ? "done" : "pending", icon: FileText },
+                { label: "AI Analysis", status: bulkProcessingStep === "complete" ? "done" : bulkProcessingStep === "analyzing" ? "current" : "pending", icon: Sparkles },
+                { label: "Saved to Dashboard", status: bulkImported ? "done" : "pending", icon: Database },
               ].map((step, idx) => {
                 const Icon = step.icon;
                 const isDone = step.status === "done";
@@ -536,7 +511,7 @@ Marcus Vance,"I received the product two days late. Tracking updates were comple
                         : "bg-slate-50 text-slate-400 border-slate-200"
                     }`}
                   >
-                    <Icon className={`w-3.5 h-3.5 ${isCurrent ? "animate-spin" : ""}`} />
+                    <Icon className={`w-3.5 h-3.5 ${isCurrent && step.label === "AI Analysis" ? "animate-pulse" : ""}`} />
                     <span>{step.label}</span>
                   </div>
                 );
@@ -572,7 +547,7 @@ Marcus Vance,"I received the product two days late. Tracking updates were comple
                 {csvFile ? csvFile.name : "Drag and drop your CSV file here, or browse"}
               </h3>
               <p className="text-xs text-slate-500 mt-1">
-                Supports standard comma-separated reviews with "Customer" and "Feedback" columns.
+                Needs a feedback column (e.g. "Feedback", "Review" or "Comment"). Optional columns: Customer/Name, Date, Rating. Up to {MAX_ROWS} rows.
               </p>
             </div>
 
@@ -605,26 +580,22 @@ Marcus Vance,"I received the product two days late. Tracking updates were comple
           )}
 
           {/* Action and Progress */}
-          {csvFile && bulkProcessingStep !== "complete" && (
+          {csvParsedCount > 0 && bulkProcessingStep !== "complete" && (
             <div className="p-5 bg-white rounded-2xl border border-slate-200 shadow-xs space-y-3">
-              <div className="flex items-center justify-between text-xs font-bold text-slate-800">
-                <span>Progress</span>
-                <span>{bulkProgress}%</span>
-              </div>
-              <div className="w-full bg-slate-100 h-2.5 rounded-full overflow-hidden">
-                <div
-                  className="bg-indigo-600 h-full rounded-full transition-all duration-300"
-                  style={{ width: `${bulkProgress}%` }}
-                />
-              </div>
+              {bulkProcessingStep === "analyzing" && (
+                <div className="text-xs font-semibold text-slate-700 flex items-center gap-2">
+                  <RefreshCw className="w-4 h-4 animate-spin text-indigo-600" />
+                  Analysing {csvParsedCount} reviews with {engineName}. This can take a minute for large files.
+                </div>
+              )}
               <button
                 id="start-bulk-analysis-btn"
                 onClick={handleStartBulkAnalysis}
-                disabled={bulkProgress > 0 && bulkProgress < 100}
-                className="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-md shadow-indigo-200 transition-all flex items-center justify-center gap-2"
+                disabled={bulkProcessingStep === "analyzing"}
+                className="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-md shadow-indigo-200 transition-all flex items-center justify-center gap-2 disabled:opacity-60"
               >
                 <Sparkles className="w-4 h-4" />
-                Start Bulk AI & NLP Analysis ({csvParsedCount} items)
+                Start Analysis ({csvParsedCount} reviews)
               </button>
             </div>
           )}
@@ -638,16 +609,21 @@ Marcus Vance,"I received the product two days late. Tracking updates were comple
                     Bulk Processing Complete ({bulkResults.length} Analyzed)
                   </h3>
                   <p className="text-xs text-slate-500">
-                    All reviews categorized with sentiment, confidence, and topic tagging.
+                    Analysed by:{" "}
+                    {Object.entries(bulkSources)
+                      .map(([k, n]) => `${SOURCE_LABEL[k] || k} (${n})`)
+                      .join(", ")}
+                    . Results are not saved until you import them.
                   </p>
                 </div>
                 <button
                   id="import-bulk-to-dashboard-btn"
                   onClick={handleCommitBulkToDashboard}
-                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition-all flex items-center gap-2 self-start sm:self-auto"
+                  disabled={bulkImported}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition-all flex items-center gap-2 self-start sm:self-auto disabled:opacity-60"
                 >
                   <Database className="w-4 h-4" />
-                  Import All to Main Dashboard
+                  {bulkImported ? "Imported" : "Import All to Main Dashboard"}
                 </button>
               </div>
 
