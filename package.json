@@ -11,7 +11,8 @@
     "clean": "rm -rf dist",
     "lint": "tsc --noEmit",
     "test": "node --import tsx --test tests/*.test.ts",
-    "download-model": "node scripts/download-model.mjs"
+    "download-model": "node scripts/download-model.mjs",
+    "test:bedrock": "tsx scripts/bedrock-live-test.ts"
   },
   "dependencies": {
     "@aws-sdk/client-bedrock-runtime": "^3.1178.0",

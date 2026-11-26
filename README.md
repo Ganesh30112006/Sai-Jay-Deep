@@ -83,6 +83,16 @@ What the server does in production:
 
 CI (`.github/workflows/ci.yml`) runs the type check, tests, build, `npm audit` and a Docker build on every push and pull request.
 
+On pushes to `main` it also runs a live Bedrock test (`npm run test:bedrock`). GitHub signs in to AWS with OpenID Connect, so no AWS keys are stored anywhere. The IAM role it assumes trusts only `main` of this repository and may only invoke the configured Nova model. Repository secrets (Settings → Secrets and variables → Actions):
+
+| Secret | Value |
+|---|---|
+| `AWS_ROLE_ARN` | ARN of the IAM role (trust: `repo:<owner>/<repo>:ref:refs/heads/main`, permissions: `deploy/iam-bedrock-policy.json`) |
+| `AWS_REGION` | `ap-south-1` |
+| `BEDROCK_MODEL_ID` | `global.amazon.nova-2-lite-v1:0` |
+
+Locally, `npm run test:bedrock` runs the same check with your own AWS login.
+
 ## Using the app
 
 1. Register or use the demo account.
