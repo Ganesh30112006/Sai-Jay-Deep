@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from "react";
 import { UserProfile, UserPreferences, EngineStatus } from "../types";
 import { updateProfile } from "../services/auth";
-import { User, Sliders, Cpu, GraduationCap, Check, Save, LogOut, Trash2, AlertCircle } from "lucide-react";
+import { User, Sliders, Cpu, GraduationCap, Check, Save, LogOut, Trash2, AlertCircle, KeyRound } from "lucide-react";
 import { llmLabel } from "../lib/stats";
+import { ChangePasswordForm } from "./ChangePasswordForm";
 
 interface Props {
   user: UserProfile;
@@ -114,6 +115,15 @@ export const SettingsView: React.FC<Props> = ({ user, preferences, engineStatus,
                 </button>
               </div>
             </form>
+          </div>
+
+          {/* Password */}
+          <div className="p-5 sm:p-6 bg-white rounded-2xl border border-slate-200 shadow-xs space-y-4">
+            <div className="flex items-center gap-2 pb-3 border-b border-slate-100">
+              <KeyRound className="w-4 h-4 text-indigo-600" />
+              <h2 className="text-sm font-bold text-slate-900">Password</h2>
+            </div>
+            <ChangePasswordForm onChanged={onUpdateUser} />
           </div>
 
           {/* Review preferences */}

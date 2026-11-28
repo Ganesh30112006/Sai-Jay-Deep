@@ -7,7 +7,8 @@ import compression from "compression";
 import { config, DEMO_USER, llmModelName } from "./server/config";
 import { log, errInfo } from "./server/logger";
 import { llmAvailable, llmConfigured, llmState } from "./server/nlp/llm";
-import { authRouter, requireAuth, ensureDemoUser, type AuthedRequest } from "./server/auth";
+import { authRouter, requireAuth, requireAdmin, requirePasswordCurrent, ensureDemoUser, bootstrapAdmin, type AuthedRequest } from "./server/auth";
+import { adminRouter } from "./server/admin";
 import { feedbackStore } from "./server/store";
 import { rateLimit } from "./server/rateLimit";
 import { analyzeTexts, engineStats } from "./server/nlp/analyze";
@@ -97,7 +98,7 @@ function engineStatus(): EngineStatus {
     },
     localModel: { name: config.localModelName, ...localModelState },
     demoAccount: config.demoAccount,
-    ...(config.demoAccount ? { demo: { email: DEMO_USER.email, password: DEMO_USER.password } } : {}),
+    ...(config.demoAccount ? { demo: { email: DEMO_USER.email, password: DEMO_USER.password, admin: !config.isProduction } } : {}),
   };
 }
 
@@ -124,7 +125,12 @@ app.get(
 app.use("/api/auth", authRouter);
 
 // ---------- Protected routes ----------
-app.use("/api", (req, res, next) => (req.path === "/health" || req.path.startsWith("/auth") ? next() : requireAuth(req, res, next)));
+const isPublic = (p: string) => p === "/health" || p === "/ready" || p.startsWith("/auth/");
+app.use("/api", (req, res, next) => (isPublic(req.path) ? next() : requireAuth(req, res, next)));
+// After an admin password reset, nothing but /api/auth/* works until the user picks a new password.
+app.use("/api", (req, res, next) => (isPublic(req.path) ? next() : requirePasswordCurrent(req, res, next)));
+// Admin console API. The page lives at /admin; these checks are what actually protect it.
+app.use("/api/admin", requireAdmin, adminRouter);
 
 // Engine details and usage counters for signed-in users (Settings page).
 app.get("/api/engine", (_req, res) => {
@@ -304,6 +310,7 @@ async function startServer() {
   await fs.promises.mkdir(config.dataDir, { recursive: true });
   await fs.promises.access(config.dataDir, fs.constants.W_OK);
   await ensureDemoUser();
+  await bootstrapAdmin();
 
   if (config.isProduction && config.demoAccount) log.warn("startup.demo_account_enabled", { hint: "Set DEMO_ACCOUNT=false for a public deployment." });
   if (!llmConfigured()) log.warn("startup.no_llm", { hint: "Set AWS_REGION (Bedrock) or GEMINI_API_KEY. Using the local model only." });

@@ -49,7 +49,12 @@ export const config = {
   modelCacheDir: path.resolve(env.MODEL_CACHE_DIR || ".cache/models"),
   dataDir: path.resolve(env.DATA_DIR || "data"),
   // Demo login for presentations. On by default in development, off in production unless enabled.
+  // The demo account is an admin only outside production, so a public demo login can never manage users.
   demoAccount: env.DEMO_ACCOUNT ? env.DEMO_ACCOUNT === "true" : env.NODE_ENV !== "production",
+  // First administrator. On start: creates this account if it does not exist (and asks for a new password
+  // at first login), or promotes the existing account only if ADMIN_PASSWORD matches its password.
+  adminEmail: (env.ADMIN_EMAIL || "").trim().toLowerCase() || null,
+  adminPassword: env.ADMIN_PASSWORD || null,
   sessionDays: 7,
   maxTextLength: 5000,
   maxBatchItems: 500,
