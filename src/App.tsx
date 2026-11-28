@@ -5,6 +5,7 @@ import { Sidebar } from "./components/Sidebar";
 import { LandingPage } from "./components/LandingPage";
 import { AuthPage } from "./components/AuthPage";
 import { FeedbackDetailModal } from "./components/FeedbackDetailModal";
+import { ForcedPasswordChange } from "./components/ChangePasswordForm";
 import { restoreSession, logout as apiLogout, updatePreferences, type SessionInfo } from "./services/auth";
 import { feedbackApi, fetchAiInsights, fetchEngineStatus, setUnauthorizedHandler } from "./services/api";
 import { CheckCircle2, X, RefreshCw } from "lucide-react";
@@ -17,10 +18,25 @@ const AnalyticsView = lazy(() => import("./components/AnalyticsView").then((m) =
 const AiInsightsView = lazy(() => import("./components/AiInsightsView").then((m) => ({ default: m.AiInsightsView })));
 const ReportsView = lazy(() => import("./components/ReportsView").then((m) => ({ default: m.ReportsView })));
 const SettingsView = lazy(() => import("./components/SettingsView").then((m) => ({ default: m.SettingsView })));
+// The admin console has its own URL (/admin) and is not linked from the app.
+const AdminApp = lazy(() => import("./components/AdminApp"));
 
 const VIEWS = ["overview", "analyze", "feedback", "analytics", "insights", "reports", "settings"];
 
+const isAdminPath = () => window.location.pathname.replace(/\/+$/, "").toLowerCase() === "/admin";
+
 export default function App() {
+  if (isAdminPath()) {
+    return (
+      <Suspense fallback={<div className="min-h-screen bg-slate-950" />}>
+        <AdminApp />
+      </Suspense>
+    );
+  }
+  return <MainApp />;
+}
+
+function MainApp() {
   const [booting, setBooting] = useState(true);
   const [user, setUser] = useState<UserProfile | null>(null);
   const [preferences, setPreferences] = useState<UserPreferences>(DEFAULT_PREFERENCES);
@@ -57,7 +73,7 @@ export default function App() {
   }, []);
 
   // Server says the token is no longer valid -> back to login.
-  useEffect(() => setUnauthorizedHandler(() => resetToLogin("Your session has expired. Please log in again.")), [resetToLogin]);
+  useEffect(() => setUnauthorizedHandler((message) => resetToLogin(message)), [resetToLogin]);
 
   // Engine status (Gemini configured? local model loaded?). Poll while the model is still loading.
   useEffect(() => {
@@ -86,7 +102,8 @@ export default function App() {
     (s: Pick<SessionInfo, "user" | "preferences">) => {
       setUser(s.user);
       setPreferences(s.preferences || DEFAULT_PREFERENCES);
-      loadFeedback();
+      // After an admin reset, the server allows nothing until a new password is chosen.
+      if (!s.user.mustChangePassword) loadFeedback();
     },
     [loadFeedback]
   );
@@ -147,7 +164,7 @@ export default function App() {
 
   const lastInsightsAttempt = useRef<number | null>(null);
   useEffect(() => {
-    if (!user || currentScreen !== "app") return;
+    if (!user || currentScreen !== "app" || user.mustChangePassword) return;
     if (!["overview", "insights", "reports"].includes(activeView)) return;
     if (insightsLoading) return;
     if (insights && insights.basedOn === feedbacks.length) return;
@@ -388,6 +405,17 @@ export default function App() {
             </main>
           </div>
         </div>
+      )}
+
+      {user?.mustChangePassword && currentScreen === "app" && (
+        <ForcedPasswordChange
+          user={user}
+          onChanged={(u) => {
+            setUser(u);
+            loadFeedback();
+          }}
+          onLogout={handleLogout}
+        />
       )}
 
       <FeedbackDetailModal

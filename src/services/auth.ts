@@ -13,10 +13,11 @@ export async function registerUser(params: { name: string; email: string; passwo
   await apiFetch("/api/auth/register", { method: "POST", body: JSON.stringify(params) });
 }
 
-export async function login(email: string, password: string): Promise<SessionInfo> {
+/** `adminOnly`: used by the /admin sign-in page; the server refuses non-admin accounts without creating a session. */
+export async function login(email: string, password: string, adminOnly = false): Promise<SessionInfo> {
   const r = await apiFetch<{ token: string; user: UserProfile; preferences: UserPreferences }>("/api/auth/login", {
     method: "POST",
-    body: JSON.stringify({ email, password }),
+    body: JSON.stringify({ email, password, ...(adminOnly ? { adminOnly: true } : {}) }),
   });
   tokenStore.set(r.token);
   return r;
@@ -54,4 +55,9 @@ export function updatePreferences(prefs: UserPreferences): Promise<{ preferences
 
 export function hasStoredToken(): boolean {
   return !!tokenStore.get();
+}
+
+/** Changes your own password. Other sessions are signed out; this one stays signed in. */
+export function changePassword(currentPassword: string, newPassword: string): Promise<{ user: UserProfile; signedOutSessions: number }> {
+  return apiFetch("/api/auth/password", { method: "POST", body: JSON.stringify({ currentPassword, newPassword }) });
 }

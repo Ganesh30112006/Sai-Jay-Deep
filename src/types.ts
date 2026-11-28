@@ -58,12 +58,68 @@ export interface InsightsResponse {
   basedOn: number; // number of feedback items the insights were computed from
 }
 
+/**
+ * Access level, enforced on the server.
+ * - admin: everything a user can do, plus managing accounts (roles, disable, password reset, delete) and the audit log.
+ * - user:  analyse, view and manage only their own feedback.
+ */
+export type AccessRole = "admin" | "user";
+
 export interface UserProfile {
+  name: string;
+  email: string;
+  /** Job title shown on the profile. A label only; it grants nothing (see accessRole). */
+  role: string;
+  company: string;
+  /** Read-only on the client; only an admin can change it, through the admin API. */
+  accessRole?: AccessRole;
+  /** Set after an admin reset the password; the user must choose a new one before doing anything else. */
+  mustChangePassword?: boolean;
+  avatarUrl?: string;
+}
+
+export interface AdminUserRow {
+  id: string;
   name: string;
   email: string;
   role: string;
   company: string;
-  avatarUrl?: string;
+  accessRole: AccessRole;
+  disabled: boolean;
+  mustChangePassword: boolean;
+  createdAt: string;
+  lastLoginAt: string | null;
+  feedbackCount: number;
+  activeSessions: number;
+}
+
+export interface AdminOverview {
+  users: AdminUserRow[];
+  totals: { users: number; admins: number; disabled: number; feedback: number };
+}
+
+export type AuditAction =
+  | "auth.register"
+  | "auth.login"
+  | "auth.login_failed"
+  | "auth.password_changed"
+  | "admin.role_changed"
+  | "admin.user_disabled"
+  | "admin.user_enabled"
+  | "admin.password_reset"
+  | "admin.user_deleted"
+  | "system.admin_bootstrap";
+
+export interface AuditEntry {
+  id: string;
+  at: string; // ISO time
+  action: AuditAction;
+  actorId: string | null;
+  actorEmail: string | null;
+  targetId?: string;
+  targetEmail?: string;
+  detail?: string;
+  ip?: string;
 }
 
 export interface UserPreferences {
@@ -84,5 +140,5 @@ export interface EngineStatus {
   localModel: { name: string; state: "idle" | "loading" | "ready" | "error"; error?: string };
   demoAccount: boolean;
   /** Present only when the server has the demo login switched on (DEMO_ACCOUNT). */
-  demo?: { email: string; password: string };
+  demo?: { email: string; password: string; admin?: boolean };
 }
